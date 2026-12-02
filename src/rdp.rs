@@ -72,6 +72,7 @@ extern "C" {
     fn rdp_manager_wake(native: *mut Native);
     fn rdp_manager_prepare_input(native: *mut Native);
     fn rdp_manager_error(native: *mut Native) -> u32;
+    fn rdp_manager_retryable(native: *mut Native, connected: i32) -> i32;
     fn rdp_manager_error_name(native: *mut Native) -> *const c_char;
     fn rdp_manager_free(native: *mut Native);
 }
@@ -144,6 +145,10 @@ pub enum CertificateDecision {
 
 pub enum Event {
     Connected,
+    Reconnecting {
+        attempt: usize,
+        total: usize,
+    },
     Clipboard(String),
     ClipboardFiles(String),
     Certificate(Certificate, mpsc::Sender<CertificateDecision>),
@@ -489,7 +494,51 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
                 control: worker.clone(),
                 events: events.clone(),
             });
-            let result = run(config, &worker, &input, &mut callbacks);
+            let mut config = config;
+            let mut attempt = 0;
+            let delays = [2, 4, 8, 15, 30, 30, 30, 30];
+            let result = loop {
+                let mut connected = false;
+                let mut retryable = false;
+                let result = run(
+                    &mut config,
+                    &worker,
+                    &input,
+                    &mut callbacks,
+                    &mut connected,
+                    &mut retryable,
+                );
+                if connected {
+                    attempt = 0;
+                } else if attempt == 0 {
+                    break result;
+                }
+                if !retryable || worker.is_stopped() || attempt == delays.len() {
+                    break result;
+                }
+                let delay = delays[attempt];
+                attempt += 1;
+                let _ = events.send(Event::Reconnecting {
+                    attempt,
+                    total: delays.len(),
+                });
+                if let Ok(mut frame) = worker.frame.lock() {
+                    frame.take();
+                }
+                for _ in 0..delay * 10 {
+                    if worker.is_stopped() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if worker.is_stopped() {
+                    break result;
+                }
+                while input.try_recv().is_ok() {}
+                if let Ok(mut motion) = worker.motion.lock() {
+                    motion.take();
+                }
+            };
             let cancelled =
                 worker.stopped.load(Ordering::Acquire) && !worker.overflow.load(Ordering::Acquire);
             let (code, message) = if worker.overflow.load(Ordering::Acquire) {
@@ -547,10 +596,12 @@ impl From<&str> for RunFailure {
 }
 
 fn run(
-    config: Config,
+    config: &mut Config,
     control: &Control,
     input: &Receiver<Input>,
     callbacks: &mut Callbacks,
+    was_connected: &mut bool,
+    retryable: &mut bool,
 ) -> Result<u32, RunFailure> {
     static INITIALIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*INITIALIZED.get_or_init(|| unsafe { rdp_manager_initialize() != 0 }) {
@@ -560,13 +611,13 @@ fn run(
         )
         .into());
     }
-    let host = CString::new(config.host)
+    let host = CString::new(config.host.as_str())
         .map_err(|_| tr!("Некорректный адрес сервера.", "Invalid server address."))?;
-    let user = CString::new(config.username)
+    let user = CString::new(config.username.as_str())
         .map_err(|_| tr!("Некорректный пользователь.", "Invalid username."))?;
-    let domain =
-        CString::new(config.domain).map_err(|_| tr!("Некорректный домен.", "Invalid domain."))?;
-    let shared_folder = CString::new(config.shared_folder)
+    let domain = CString::new(config.domain.as_str())
+        .map_err(|_| tr!("Некорректный домен.", "Invalid domain."))?;
+    let shared_folder = CString::new(config.shared_folder.as_str())
         .map_err(|_| tr!("Некорректная общая папка.", "Invalid shared folder."))?;
     let pass = CString::new(config.password.as_str()).map_err(|_| {
         tr!(
@@ -594,7 +645,6 @@ fn run(
     };
     let mut temporary = pass.into_bytes_with_nul();
     temporary.zeroize();
-    drop(config.password);
     if native.is_null() {
         return Err(tr!(
             "Не удалось подготовить native FreeRDP frontend.",
@@ -618,6 +668,7 @@ fn run(
         rdp_manager_clipboard_receive_files(native, clipboard_files_callback);
         rdp_manager_connect(native)
     } != 0;
+    *was_connected = connected;
     if connected {
         let _ = callbacks.events.send(Event::Connected);
         let trace = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
@@ -669,6 +720,8 @@ fn run(
                 .ok()
                 .and_then(|mut pending| pending.take())
             {
+                config.width = u32::from(w);
+                config.height = u32::from(h);
                 unsafe {
                     rdp_manager_input(native, 6, 0, w, h);
                 }
@@ -723,6 +776,7 @@ fn run(
             }
         }
     }
+    *retryable = unsafe { rdp_manager_retryable(native, i32::from(connected)) } != 0;
     let code = unsafe { rdp_manager_error(native) };
     let name = unsafe { text(rdp_manager_error_name(native)) };
     // Clearing under the same lock as stop() prevents a use-after-free during cancellation.
@@ -871,7 +925,7 @@ mod tests {
                     reply.send(CertificateDecision::Reject).unwrap();
                 }
                 Event::Connected => panic!("Rejected certificate connected"),
-                Event::Clipboard(_) | Event::ClipboardFiles(_) => {}
+                Event::Clipboard(_) | Event::ClipboardFiles(_) | Event::Reconnecting { .. } => {}
                 Event::Ended { .. } => break,
             }
         }
@@ -886,7 +940,7 @@ mod tests {
                     reply.send(CertificateDecision::Session).unwrap();
                 }
                 Event::Connected => panic!("Wrong NLA password connected"),
-                Event::Clipboard(_) | Event::ClipboardFiles(_) => {}
+                Event::Clipboard(_) | Event::ClipboardFiles(_) | Event::Reconnecting { .. } => {}
                 Event::Ended { code, .. } => {
                     assert_ne!(code, 0);
                     break;
@@ -1033,7 +1087,8 @@ mod tests {
                         connected = true;
                         control.stop();
                     }
-                    Event::Clipboard(_) | Event::ClipboardFiles(_) => {}
+                    Event::Clipboard(_) | Event::ClipboardFiles(_) | Event::Reconnecting { .. } => {
+                    }
                     Event::Ended { .. } => break,
                 }
             }
@@ -1057,7 +1112,8 @@ mod tests {
                     Event::Certificate(_, _) => panic!("Saved certificate was not reused"),
                     Event::Ended { message, .. } => panic!("EGFX ended early: {message}"),
                     Event::Connected => {}
-                    Event::Clipboard(_) | Event::ClipboardFiles(_) => {}
+                    Event::Clipboard(_) | Event::ClipboardFiles(_) | Event::Reconnecting { .. } => {
+                    }
                 }
             }
             if let Some(frame) = control.take_frame() {

@@ -31,6 +31,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-41", tr!("Повторное подключение к профилю закрывает предыдущую вкладку. После обрыва связи клиент пытается восстановить сеанс в той же вкладке.", "Opening a profile again closes its previous tab. After a network interruption, the client tries to restore the session in the same tab.")),
         ("0.1.0-40", tr!("Enter подтверждает пароль, а подключение запускается без ожидания системного хранилища.", "Enter submits the password, and connections start without waiting for the system keyring.")),
         ("0.1.0-39", tr!("Меню подключений привязано к нижнему краю полноэкранной панели.", "The connection menu is anchored to the bottom edge of the fullscreen bar.")),
         ("0.1.0-38", tr!("Полноэкранное меню обрабатывает ПКМ напрямую и поддерживает диагностику RDP_MANAGER_TRACE_MENU.", "The fullscreen menu handles right-button events directly and supports RDP_MANAGER_TRACE_MENU diagnostics.")),

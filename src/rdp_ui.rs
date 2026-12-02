@@ -560,6 +560,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     let page = tabs.append(&root);
     page.set_title(&profile.name);
     tabs.set_selected_page(&page);
+    state.replace_session_page(&profile.uid, &page);
     let history = match state.store.history_start(&profile) {
         Ok(id) => Some(id),
         Err(_) => {
@@ -847,6 +848,21 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
         }
         while let Ok(event) = events.try_recv() {
             match event {
+                Event::Reconnecting { attempt, total } => {
+                    picture.set_paintable(None::<&gdk::Paintable>);
+                    picture.set_sensitive(false);
+                    cad.set_sensitive(false);
+                    capture.set_active(false);
+                    capture.set_sensitive(false);
+                    message(
+                        &status,
+                        &tr_format!(
+                            "Переподключение: {attempt}/{total}",
+                            "Reconnecting: {attempt}/{total}"
+                        ),
+                        false,
+                    );
+                }
                 Event::Connected => {
                     message(&status, tr!("Подключено", "Connected"), true);
                     picture.set_sensitive(true);

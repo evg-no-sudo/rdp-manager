@@ -42,6 +42,7 @@ pub struct State {
     window_size: Cell<Option<(i32, i32)>>,
     operations: RefCell<HashSet<String>>,
     session_stops: RefCell<Vec<SessionStop>>,
+    session_pages: RefCell<std::collections::HashMap<String, gtk::glib::WeakRef<adw::TabPage>>>,
     views: RefCell<
         Vec<(
             gtk::glib::WeakRef<adw::ApplicationWindow>,
@@ -68,6 +69,7 @@ impl State {
             ),
             operations: RefCell::new(HashSet::new()),
             session_stops: RefCell::new(Vec::new()),
+            session_pages: RefCell::new(std::collections::HashMap::new()),
             views: RefCell::new(Vec::new()),
         })
     }
@@ -103,6 +105,23 @@ impl State {
                 None
             }
         })
+    }
+
+    pub fn replace_session_page(&self, uid: &str, page: &adw::TabPage) {
+        let previous = {
+            let mut pages = self.session_pages.borrow_mut();
+            pages.retain(|_, page| page.upgrade().is_some());
+            pages.insert(uid.to_owned(), page.downgrade())
+        };
+        if let Some(previous) = previous.and_then(|page| page.upgrade()) {
+            if let Some(tabs) = previous
+                .child()
+                .ancestor(adw::TabView::static_type())
+                .and_downcast::<adw::TabView>()
+            {
+                tabs.close_page(&previous);
+            }
+        }
     }
 
     pub fn register_session(&self, widget: &impl IsA<gtk::Widget>, stop: Rc<dyn Fn()>) {

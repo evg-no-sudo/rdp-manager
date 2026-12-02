@@ -29,6 +29,7 @@ void rdp_manager_wake(RdpBridge*);
 /* Owner only: reset notification BEFORE draining the input queues. */
 void rdp_manager_prepare_input(RdpBridge*);
 uint32_t rdp_manager_error(RdpBridge*);
+int rdp_manager_retryable(RdpBridge*, int connected);
 const char* rdp_manager_error_name(RdpBridge*);
 void rdp_manager_free(RdpBridge*);
 #endif

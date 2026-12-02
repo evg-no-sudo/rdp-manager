@@ -1,5 +1,6 @@
 #include "rdp_bridge.h"
 #include <freerdp/freerdp.h>
+#include <freerdp/error.h>
 #include <freerdp/settings.h>
 #include <freerdp/input.h>
 #include <freerdp/update.h>
@@ -1071,6 +1072,21 @@ void rdp_manager_cancel(RdpBridge* bridge) {
         (void)freerdp_abort_connect_context(bridge->instance->context);
 }
 uint32_t rdp_manager_error(RdpBridge* bridge) { return freerdp_get_last_error(bridge->instance->context); }
+int rdp_manager_retryable(RdpBridge* bridge, int connected) {
+    const UINT32 info = freerdp_error_info(bridge->instance);
+    if (info == ERRINFO_PEER_DISCONNECTED) return 1;
+    if (info != ERRINFO_SUCCESS && info != ERRINFO_NONE) return 0;
+    switch (rdp_manager_error(bridge)) {
+        case FREERDP_ERROR_SUCCESS: return connected;
+        case FREERDP_ERROR_CONNECT_TRANSPORT_FAILED:
+        case FREERDP_ERROR_CONNECT_FAILED:
+        case FREERDP_ERROR_DNS_ERROR:
+        case FREERDP_ERROR_CONNECT_ACTIVATION_TIMEOUT:
+        case FREERDP_ERROR_CONNECT_TARGET_BOOTING:
+            return 1;
+        default: return 0;
+    }
+}
 const char* rdp_manager_error_name(RdpBridge* bridge) { return freerdp_get_last_error_name(rdp_manager_error(bridge)); }
 void rdp_manager_free(RdpBridge* bridge) {
     if (!bridge) return;
