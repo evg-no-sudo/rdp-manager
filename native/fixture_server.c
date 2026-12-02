@@ -83,16 +83,16 @@ int main(int argc,char** argv){
     struct sockaddr_in address={0};address.sin_family=AF_INET;address.sin_port=htons((uint16_t)port);address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(bind(listener,(struct sockaddr*)&address,sizeof(address))<0||listen(listener,8)<0)return 5;
     FILE* ready=fopen(argv[5],"w");if(!ready)return 6;fputs("ready",ready);fclose(ready);
-    for(int attempt=0;attempt<10;attempt++){
+    for(int attempt=0;attempt<11;attempt++){
         int fd=accept(listener,NULL,NULL);if(fd<0)break;
         Fixture fixture={.log=log};freerdp_peer* peer=freerdp_peer_new(fd);if(!peer){close(fd);break;}
         peer->ContextExtra=&fixture;peer->ContextSize=sizeof(rdpContext);
         if(!freerdp_peer_context_new(peer)){freerdp_peer_free(peer);continue;}
-        HANDLE vcm=attempt==7?WTSOpenServerA((LPSTR)peer->context):NULL;
-        if(attempt==7&&(!vcm||vcm==INVALID_HANDLE_VALUE))return 7;
+        HANDLE vcm=attempt==8?WTSOpenServerA((LPSTR)peer->context):NULL;
+        if(attempt==8&&(!vcm||vcm==INVALID_HANDLE_VALUE))return 7;
         rdpSettings* settings=peer->context->settings;
-        if(attempt==7&&!freerdp_settings_set_bool(settings,FreeRDP_SupportGraphicsPipeline,TRUE))return 7;
-        rdpPrivateKey* key=freerdp_key_new_from_file(argv[attempt==6?7:3]);rdpCertificate* cert=freerdp_certificate_new_from_file(argv[attempt==6?6:2]);
+        if(attempt==8&&!freerdp_settings_set_bool(settings,FreeRDP_SupportGraphicsPipeline,TRUE))return 7;
+        rdpPrivateKey* key=freerdp_key_new_from_file(argv[attempt>=6?7:3]);rdpCertificate* cert=freerdp_certificate_new_from_file(argv[attempt>=6?6:2]);
         BOOL ok=key&&cert&&freerdp_settings_set_pointer_len(settings,FreeRDP_RdpServerRsaKey,key,1)
             &&freerdp_settings_set_pointer_len(settings,FreeRDP_RdpServerCertificate,cert,1)
             &&freerdp_settings_set_bool(settings,FreeRDP_TlsSecurity,TRUE)
@@ -131,7 +131,7 @@ int main(int argc,char** argv){
                 if(gfx_event&&WaitForSingleObject(gfx_event,0)==WAIT_OBJECT_0&&rdpgfx_server_handle_messages(fixture.gfx))break;
                 if(fixture.gfx_ready&&!fixture.painted){fixture.painted=TRUE;if(!gfx_paint(&fixture))break;}
             }
-            if(attempt!=7&&fixture.activated&&!fixture.painted){
+            if(attempt!=8&&fixture.activated&&!fixture.painted){
                 fixture.painted=TRUE;
                 SURFACE_FRAME_MARKER begin={.frameAction=SURFACECMD_FRAMEACTION_BEGIN,.frameId=1};
                 fprintf(log,"FRAME_BEGIN\n");fflush(log);
@@ -139,7 +139,7 @@ int main(int argc,char** argv){
                 fixture.end_at=GetTickCount64()+200;
             }
             if(fixture.end_at&&GetTickCount64()>=fixture.end_at){
-                if(attempt==7){
+                if(attempt==8){
                     RDPGFX_END_FRAME_PDU end={.frameId=1};
                     fprintf(log,"GFX_END\n");fflush(log);
                     if(fixture.gfx->EndFrame(fixture.gfx,&end))break;
@@ -149,7 +149,7 @@ int main(int argc,char** argv){
                 fprintf(log,"FRAME_END\n");fflush(log);
                 if(!peer->context->update->SurfaceFrameMarker(peer->context,&end))break;
                 fixture.end_at=0;
-                if(attempt==8){shutdown(fd,SHUT_RDWR);break;}
+                if(attempt==9){shutdown(fd,SHUT_RDWR);break;}
             }
         }
         if(fixture.disp){fixture.disp->Close(fixture.disp);disp_server_context_free(fixture.disp);}

@@ -751,7 +751,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     let session_clipboard = clipboard.clone();
     let clipboard_sender = std::sync::Arc::downgrade(&control);
     let expected_on_connect = expected_remote_text.clone();
-    let changed_certificate = Cell::new(false);
+    let rejected_certificate_change = Rc::new(Cell::new(false));
     let frame_control = control.clone();
     let trace_graphics = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
     let shown = Cell::new(0u64);
@@ -937,20 +937,42 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                 }
                 Event::Certificate(cert, reply) => {
                     if cert.changed {
-                        changed_certificate.set(true);
-                        message(
-                            &status,
-                            tr!(
-                                "Сертификат RDP-сервера изменился. Подключение отклонено.",
-                                "The RDP server certificate changed. The connection was rejected."
+                        let alert = adw::AlertDialog::builder()
+                            .heading(tr!("Сертификат сервера изменился", "Server Certificate Changed"))
+                            .body(tr_format!(
+                                "{}:{}\nПредыдущий отпечаток: {}\nНовый отпечаток: {}\n\nСверьте новый отпечаток с администратором перед заменой. Доверие к предыдущему сертификату будет заменено.",
+                                "{}:{}\nPrevious fingerprint: {}\nNew fingerprint: {}\n\nVerify the new fingerprint with your administrator before replacing the previously trusted certificate.",
+                                cert.host, cert.port, cert.old_fingerprint, cert.fingerprint
+                            ))
+                            .build();
+                        alert.add_responses(&[
+                            ("cancel", tr!("Отмена", "Cancel")),
+                            (
+                                "replace",
+                                tr!(
+                                    "Заменить сертификат и подключиться",
+                                    "Replace Certificate and Connect"
+                                ),
                             ),
-                            false,
+                        ]);
+                        alert.set_default_response(Some("cancel"));
+                        alert.set_close_response("cancel");
+                        alert.set_response_appearance(
+                            "replace",
+                            adw::ResponseAppearance::Destructive,
                         );
-                        let alert=adw::AlertDialog::builder().heading(tr!("Сертификат сервера изменился", "Server Certificate Changed"))
-                        .body(tr_format!("{}:{}\nПредыдущий отпечаток: {}\nНовый отпечаток: {}\nПодключение остановлено. Проверьте замену сертификата у администратора.", "{}:{}\nPrevious fingerprint: {}\nNew fingerprint: {}\nThe connection was stopped. Verify the certificate change with your administrator.",cert.host,cert.port,cert.old_fingerprint,cert.fingerprint)).build();
-                        alert.add_response("close", tr!("Закрыть", "Close"));
+                        let rejected = rejected_certificate_change.clone();
+                        alert.connect_response(None, move |_, response| {
+                            let replace = response == "replace";
+                            rejected.set(!replace);
+                            let _ = reply.send(if replace {
+                                CertificateDecision::Remember
+                            } else {
+                                CertificateDecision::Reject
+                            });
+                        });
+                        pending_certificate.replace(Some(alert.clone()));
                         alert.present(Some(&root));
-                        let _ = reply.send(CertificateDecision::Reject);
                     } else {
                         let alert=adw::AlertDialog::builder().heading(tr!("Проверьте сертификат RDP-сервера", "Verify the RDP Server Certificate"))
                         .body(tr_format!("{}:{}\nИмя: {}\nСубъект: {}\nИздатель: {}\nSHA256: {}\n\nСверьте отпечаток с администратором. Разрешить подключение?", "{}:{}\nName: {}\nSubject: {}\nIssuer: {}\nSHA256: {}\n\nVerify the fingerprint with your administrator. Allow the connection?",cert.host,cert.port,cert.common,cert.subject,cert.issuer,cert.fingerprint)).build();
@@ -987,7 +1009,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     if let Some(alert) = pending_certificate.borrow_mut().take() {
                         alert.close();
                     }
-                    let text = if changed_certificate.get() {
+                    let text = if rejected_certificate_change.get() {
                         tr!(
                             "Подключение отклонено: сертификат RDP-сервера изменился",
                             "Connection rejected: the RDP server certificate changed"

@@ -452,7 +452,7 @@ unsafe extern "C" fn certificate_callback(
             }
         };
         let (tx, rx) = mpsc::channel();
-        if callbacks.events.send(Event::Certificate(cert, tx)).is_err() || changed != 0 {
+        if callbacks.events.send(Event::Certificate(cert, tx)).is_err() {
             return 0;
         }
         while !callbacks.control.stopped.load(Ordering::Acquire) {
@@ -1065,8 +1065,8 @@ mod tests {
                 break;
             }
         }
-        // Explicit remember must survive a new context. Changed certificates still fail.
-        for attempt in 0..3 {
+        // Remembered trust survives a new context. Replacing it requires explicit approval.
+        for attempt in 0..4 {
             let (control, events) = start(config()).unwrap();
             let mut prompted = false;
             let mut connected = false;
@@ -1083,6 +1083,14 @@ mod tests {
                             panic!("Remembered certificate prompted again");
                         } else {
                             assert!(changed);
+                            assert_ne!(cert.old_fingerprint, cert.fingerprint);
+                            reply
+                                .send(if attempt == 2 {
+                                    CertificateDecision::Reject
+                                } else {
+                                    CertificateDecision::Remember
+                                })
+                                .unwrap();
                         }
                     }
                     Event::Connected => {
@@ -1102,6 +1110,9 @@ mod tests {
             }
             if attempt == 2 {
                 assert!(prompted && changed && !connected);
+            }
+            if attempt == 3 {
+                assert!(prompted && changed && connected);
             }
         }
         // Real network drdynvc + rdpgfx negotiation, not just direct GDI callbacks.

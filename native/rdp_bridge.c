@@ -872,9 +872,11 @@ static DWORD verify_changed_certificate(freerdp* instance, const char* host, UIN
     RdpBridge* bridge = bridge_of(instance->context);
     char* hash = fingerprint(data, flags);
     char* old_hash = fingerprint(old_data, flags);
-    bridge->certificate(bridge->opaque, 1, host, port, common, subject, issuer, hash ? hash : "", old_hash ? old_hash : "");
+    const int accepted = hash && old_hash
+        ? bridge->certificate(bridge->opaque, 1, host, port, common, subject, issuer, hash, old_hash)
+        : 0;
     free(hash); free(old_hash);
-    return 0; /* a changed cached certificate is never accepted by this callback */
+    return accepted == 2 ? 1 : 0; /* Replace saved trust only on explicit approval. */
 }
 
 RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
