@@ -973,6 +973,7 @@ mod tests {
                     control.send(Input::mouse(0x1000, 10, 12));
                 }
                 Ok(Event::Clipboard(_) | Event::ClipboardFiles(_)) => {}
+                Ok(Event::Reconnecting { .. }) => panic!("Unexpected reconnect"),
                 Ok(Event::Ended { message, .. }) => panic!("Unexpected disconnect: {message}"),
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => break,
@@ -1051,6 +1052,7 @@ mod tests {
             }
             Event::Ended { message, .. } => panic!("No prompt: {message}"),
             Event::Connected => panic!("Certificate was persisted unexpectedly"),
+            Event::Reconnecting { .. } => panic!("Unexpected reconnect"),
             Event::Clipboard(_) | Event::ClipboardFiles(_) => {
                 panic!("Unexpected clipboard event before connection")
             }
