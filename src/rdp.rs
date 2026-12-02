@@ -1176,6 +1176,20 @@ mod tests {
                 break;
             }
         }
+        let (control, events) = start(config()).unwrap();
+        let mut connections = 0;
+        let mut retry_seen = false;
+        while connections < 2 {
+            match events.recv_timeout(Duration::from_secs(8)).unwrap() {
+                Event::Connected => connections += 1,
+                Event::Reconnecting { attempt: 1, .. } => retry_seen = true,
+                Event::Ended { message, .. } => panic!("Recovery failed: {message}"),
+                Event::Certificate(..) => panic!("Saved certificate was not reused"),
+                _ => {}
+            }
+        }
+        assert!(retry_seen, "No reconnect event after losing the transport");
+        control.stop();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stalled_port = listener.local_addr().unwrap().port();
         let (accepted, wait) = mpsc::channel();

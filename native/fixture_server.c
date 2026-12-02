@@ -83,7 +83,7 @@ int main(int argc,char** argv){
     struct sockaddr_in address={0};address.sin_family=AF_INET;address.sin_port=htons((uint16_t)port);address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(bind(listener,(struct sockaddr*)&address,sizeof(address))<0||listen(listener,8)<0)return 5;
     FILE* ready=fopen(argv[5],"w");if(!ready)return 6;fputs("ready",ready);fclose(ready);
-    for(int attempt=0;attempt<8;attempt++){
+    for(int attempt=0;attempt<10;attempt++){
         int fd=accept(listener,NULL,NULL);if(fd<0)break;
         Fixture fixture={.log=log};freerdp_peer* peer=freerdp_peer_new(fd);if(!peer){close(fd);break;}
         peer->ContextExtra=&fixture;peer->ContextSize=sizeof(rdpContext);
@@ -149,6 +149,7 @@ int main(int argc,char** argv){
                 fprintf(log,"FRAME_END\n");fflush(log);
                 if(!peer->context->update->SurfaceFrameMarker(peer->context,&end))break;
                 fixture.end_at=0;
+                if(attempt==8){shutdown(fd,SHUT_RDWR);break;}
             }
         }
         if(fixture.disp){fixture.disp->Close(fixture.disp);disp_server_context_free(fixture.disp);}
