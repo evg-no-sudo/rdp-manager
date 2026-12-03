@@ -492,7 +492,6 @@ fn show_about(parent: &adw::ApplicationWindow, _: Rc<State>) {
             "Клиент удалённого рабочего стола для Linux на базе FreeRDP.",
             "A FreeRDP-based remote desktop client for Linux."
         ))
-        .website(REPOSITORY)
         .issue_url(format!("{REPOSITORY}/issues"))
         .license_type(gtk::License::Apache20)
         .build();

@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-45", tr!("Убрана дублирующая ссылка на сайт в разделе «О программе».", "Removed the duplicate website link from the About dialog.")),
         ("0.1.0-44", tr!("В разделе «О программе» появилась ручная проверка обновлений.", "Added a manual update check to the About dialog.")),
         ("0.1.0-43", tr!("Добавлен раздел «О программе» с версией, лицензией и ссылками проекта.", "Added an About dialog with the version, license and project links.")),
         ("0.1.0-42", tr!("При смене сертификата сравните отпечатки и подтвердите замену сохранённого доверия.", "When the server certificate changes, compare fingerprints and confirm whether to replace saved trust.")),
