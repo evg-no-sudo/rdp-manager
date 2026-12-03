@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-54", tr!("Исправлено подключение с включённым пробросом принтеров.", "Fixed connections with printer redirection enabled.")),
         ("0.1.0-53", tr!("Переключатель «Принтеры» переносит доступные принтеры CUPS без ввода имени очереди.", "The Printers switch redirects available CUPS printers without a queue name.")),
         ("0.1.0-52", tr!("В профиль добавлен проброс смарт-карт PC/SC и выбранной очереди CUPS.", "Profiles can redirect PC/SC smart cards and a selected CUPS queue.")),
         ("0.1.0-51", tr!("Добавлен пакет для Debian 12 со встроенными графическими библиотеками.", "Added a Debian 12 package with bundled graphical libraries.")),

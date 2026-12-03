@@ -36,7 +36,7 @@ int main(int argc,char** argv){
     assert(argc==2);
     assert(rdp_manager_initialize());
     Probe probe={.expected=0x11};
-    RdpBridge* bridge=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,640,480,0x419,3,&probe,capture,cert,clipboard);
+    RdpBridge* bridge=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,1,640,480,0x419,3,&probe,capture,cert,clipboard);
     assert(bridge&&rdp_manager_connect(bridge));
     RdpBridge* compatibility=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,640,480,0x419,2,&probe,capture,cert,clipboard);
     assert(compatibility);
