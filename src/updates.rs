@@ -72,19 +72,104 @@ fn open_release(tag: &str) {
     let _ = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>);
 }
 
+fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str) {
+    use crate::update_install::{self, Target};
+
+    let Target::Deb(platform) = update_install::target() else {
+        open_release(tag);
+        return;
+    };
+    let version = tag.trim_start_matches('v');
+    let dialog = adw::AlertDialog::builder()
+        .heading(tr_format!("Доступна версия {version}", "Version {version} is available"))
+        .body(tr!(
+            "Клиент скачает и проверит пакет. Для установки может потребоваться системная авторизация.",
+            "The app will download and verify the package. Installation may require system authorization."
+        ))
+        .build();
+    dialog.add_responses(&[
+        ("close", tr!("Закрыть", "Close")),
+        ("release", tr!("Открыть релиз", "Open Release")),
+        ("install", tr!("Установить", "Install")),
+    ]);
+    dialog.set_default_response(Some("close"));
+    dialog.set_close_response("close");
+    dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    let parent_ref = parent.as_ref().downgrade();
+    let tag = tag.to_owned();
+    dialog.connect_response(None, move |_, response| match response {
+        "release" => open_release(&tag),
+        "install" => {
+            if let Some(parent) = parent_ref.upgrade() {
+                install_update(&parent, tag.clone(), platform);
+            }
+        }
+        _ => {}
+    });
+    dialog.present(Some(parent));
+}
+
+fn install_update(parent: &gtk::Widget, tag: String, platform: &'static str) {
+    let progress = adw::AlertDialog::builder()
+        .heading(tr!("Установка обновления", "Installing Update"))
+        .body(tr!(
+            "Скачиваем и проверяем пакет. Когда появится системный запрос, подтвердите установку.",
+            "Downloading and verifying the package. Confirm installation when the system prompts you."
+        ))
+        .can_close(false)
+        .build();
+    progress.present(Some(parent));
+    let parent = parent.downgrade();
+    glib::MainContext::default().spawn_local(async move {
+        let install_tag = tag.clone();
+        let result = gio::spawn_blocking(move || {
+            crate::update_install::install_deb(&install_tag, platform)
+                .map_err(|error| error.to_string())
+        })
+        .await;
+        progress.force_close();
+        let Some(parent) = parent.upgrade() else {
+            return;
+        };
+        let text = match result {
+            Ok(Ok(true)) => tr!(
+                "Обновление установлено. Перезапустите Linux RDP Manager.",
+                "The update is installed. Restart Linux RDP Manager."
+            ),
+            Ok(Ok(false)) => tr!("Установка отменена.", "Installation was canceled."),
+            Ok(Err(error)) => {
+                eprintln!("[rdp-update] {error}");
+                tr!(
+                    "Не удалось проверить или установить пакет. Его можно скачать со страницы релиза.",
+                    "Could not verify or install the package. You can download it from the release page."
+                )
+            }
+            Err(_) => tr!("Установка прервана.", "Installation was interrupted."),
+        };
+        let result_dialog = adw::AlertDialog::builder()
+            .heading(tr!("Обновление", "Update"))
+            .body(text)
+            .build();
+        result_dialog.add_responses(&[
+            ("close", tr!("Закрыть", "Close")),
+            ("release", tr!("Открыть релиз", "Open Release")),
+        ]);
+        result_dialog.set_close_response("close");
+        result_dialog.connect_response(Some("release"), move |_, _| open_release(&tag));
+        result_dialog.present(Some(&parent));
+    });
+}
+
 pub fn check_on_startup(header: &adw::HeaderBar) {
     let button = gtk::Button::with_label(tr!("↑ Обновление", "↑ Update"));
     button.set_visible(false);
-    button.set_tooltip_text(Some(tr!(
-        "Открыть релиз на GitHub",
-        "Open the release on GitHub"
-    )));
+    button.set_tooltip_text(Some(tr!("Доступно обновление", "Update available")));
     header.pack_end(&button);
 
     let button = button.downgrade();
     glib::MainContext::default().spawn_local(async move {
         if let (Ok(Some(tag)), Some(button)) = (request_update().await, button.upgrade()) {
-            button.connect_clicked(move |_| open_release(&tag));
+            button.connect_clicked(move |button| offer_update(button, &tag));
             button.set_visible(true);
         }
     });

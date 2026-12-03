@@ -19,7 +19,7 @@
 Первый пакет предназначен для Linux Mint 22.3, amd64. Он включает проверенную сборку FreeRDP/WinPR 3.32.2. Остальные зависимости устанавливает APT. После установки приложение доступно в меню как **Linux RDP Manager**.
 
 ```sh
-sudo apt install ./target/dist/rdp-manager_0.1.0-46_ubuntu24.04_amd64.deb
+sudo apt install ./target/dist/rdp-manager_0.1.0-47_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
@@ -39,5 +39,7 @@ sh scripts/build-h264.sh
 sh scripts/run-h264.sh
 sh scripts/build-deb.sh
 ```
+
+Для установки из приложения приложите к релизу `SHA256SUMS` и `SHA256SUMS.sig`. Создайте их командой `RDP_RELEASE_SIGNING_KEY=/путь/к/ключу sh scripts/sign-release.sh ВЕРСИЯ target/dist`. Закрытый ключ хранится отдельно от репозитория. Клиент проверяет подпись встроенным публичным ключом и передаёт проверенный DEB системному APT через Polkit.
 
 Пакет и SHA-256 находятся в `target/dist/`. База профилей по умолчанию находится в `${XDG_DATA_HOME:-$HOME/.local/share}/rdp-manager/profiles.sqlite3`. См. [проверки](docs/TESTING.md) и [дорожную карту](ROADMAP.md).

@@ -19,7 +19,7 @@ A native RDP client built with Rust, GTK4, libadwaita and FreeRDP. The main test
 The first package targets Linux Mint 22.3, amd64. It includes the tested FreeRDP/WinPR 3.32.2 build, and APT resolves the remaining dependencies. After installation, look for **Linux RDP Manager** in the application menu.
 
 ```sh
-sudo apt install ./target/dist/rdp-manager_0.1.0-46_ubuntu24.04_amd64.deb
+sudo apt install ./target/dist/rdp-manager_0.1.0-47_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
@@ -39,5 +39,7 @@ sh scripts/build-h264.sh
 sh scripts/run-h264.sh
 sh scripts/build-deb.sh
 ```
+
+In-app installation requires the release assets `SHA256SUMS` and `SHA256SUMS.sig`. Generate them with `RDP_RELEASE_SIGNING_KEY=/path/to/key sh scripts/sign-release.sh VERSION target/dist`. Keep the private key outside the repository. The app verifies the signature with its embedded public key and hands the verified DEB to APT through Polkit.
 
 The package and SHA-256 file appear in `target/dist/`. The default profile database is `${XDG_DATA_HOME:-$HOME/.local/share}/rdp-manager/profiles.sqlite3`. See [testing](docs/TESTING.md) and the [roadmap](ROADMAP.en.md).

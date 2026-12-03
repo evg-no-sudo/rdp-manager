@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+    printf '%s\n' 'Usage: sign-release.sh VERSION DIST_DIRECTORY' >&2
+    exit 2
+fi
+: "${RDP_RELEASE_SIGNING_KEY:?Set the path to the release signing key}"
+repository=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+key=$(realpath -- "$RDP_RELEASE_SIGNING_KEY")
+version=$1
+case "$version" in
+    ''|*[!0-9.-]*) exit 2 ;;
+esac
+cd -- "$2"
+temp=$(mktemp -d .release-signing.XXXXXXXX)
+trap 'rm -rf -- "$temp"' EXIT
+sha256sum -- \
+    "rdp-manager_${version}_ubuntu24.04_amd64.deb" \
+    "rdp-manager_${version}_ubuntu26.04_amd64.deb" \
+    "rdp-manager_${version}_debian13_amd64.deb" > "$temp/SHA256SUMS"
+openssl pkeyutl -sign -rawin -inkey "$key" -in "$temp/SHA256SUMS" -out "$temp/SHA256SUMS.sig"
+openssl pkeyutl -verify -pubin -rawin -inkey "$repository/data/release-signing-public.pem" \
+    -in "$temp/SHA256SUMS" -sigfile "$temp/SHA256SUMS.sig"
+mv -- "$temp/SHA256SUMS" "$temp/SHA256SUMS.sig" .

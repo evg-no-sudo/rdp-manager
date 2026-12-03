@@ -59,7 +59,7 @@ Section: net
 Priority: optional
 Maintainer: Evgeny Anishchenkov <hitttmannn@users.noreply.github.com>
 Depends: $depends, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), fuse3, hicolor-icon-theme
-Recommends: gnome-keyring
+Recommends: gnome-keyring, openssl, pkexec
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Homepage: https://github.com/hitttmannn/rdp-manager
 Description: Remote Desktop client for Linux
