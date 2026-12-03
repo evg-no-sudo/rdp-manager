@@ -92,6 +92,22 @@ fn main() -> gtk::glib::ExitCode {
         return gtk::glib::ExitCode::SUCCESS;
     }
     let app = adw::Application::builder().application_id(APP_ID).build();
+    let restart_requested = std::rc::Rc::new(std::cell::Cell::new(false));
+    let restart = gtk::gio::SimpleAction::new("restart-after-update", None);
+    let restart_flag = restart_requested.clone();
+    let weak_app = app.downgrade();
+    restart.connect_activate(move |_, _| {
+        if let Some(app) = weak_app.upgrade() {
+            for window in app.windows() {
+                window.close();
+            }
+            if app.windows().is_empty() {
+                restart_flag.set(true);
+                app.quit();
+            }
+        }
+    });
+    app.add_action(&restart);
     app.connect_startup(|app| {
         install_theme_action(app);
         i18n::install_action(app);
@@ -139,5 +155,13 @@ fn main() -> gtk::glib::ExitCode {
             }
         }
     });
-    app.run()
+    let status = app.run();
+    if restart_requested.get() {
+        use std::os::unix::process::CommandExt;
+        drop(app);
+        let error = std::process::Command::new("/usr/bin/rdp-manager").exec();
+        eprintln!("[rdp-update] restart failed: {error}");
+        return gtk::glib::ExitCode::FAILURE;
+    }
+    status
 }

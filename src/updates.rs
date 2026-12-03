@@ -131,10 +131,11 @@ fn install_update(parent: &gtk::Widget, tag: String, platform: &'static str) {
         let Some(parent) = parent.upgrade() else {
             return;
         };
+        let installed = matches!(&result, Ok(Ok(true)));
         let text = match result {
             Ok(Ok(true)) => tr!(
-                "Обновление установлено. Перезапустите Linux RDP Manager.",
-                "The update is installed. Restart Linux RDP Manager."
+                "Обновление установлено. При перезапуске открытые RDP-подключения закроются.",
+                "The update is installed. Restarting will close open RDP connections."
             ),
             Ok(Ok(false)) => tr!("Установка отменена.", "Installation was canceled."),
             Ok(Err(error)) => {
@@ -156,6 +157,15 @@ fn install_update(parent: &gtk::Widget, tag: String, platform: &'static str) {
         ]);
         result_dialog.set_close_response("close");
         result_dialog.connect_response(Some("release"), move |_, _| open_release(&tag));
+        if installed {
+            result_dialog.add_response("restart", tr!("Перезапустить", "Restart"));
+            result_dialog.set_response_appearance("restart", adw::ResponseAppearance::Suggested);
+            result_dialog.connect_response(Some("restart"), |_, _| {
+                if let Some(app) = gio::Application::default() {
+                    app.activate_action("restart-after-update", None);
+                }
+            });
+        }
         result_dialog.present(Some(&parent));
     });
 }
