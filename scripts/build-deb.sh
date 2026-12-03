@@ -94,7 +94,7 @@ Section: net
 Priority: optional
 Maintainer: Evgeny Anishchenkov <hitttmannn@users.noreply.github.com>
 Depends: $depends$gtk_dependencies, fuse3, hicolor-icon-theme
-Recommends: gnome-keyring, openssl, pkexec
+Recommends: gnome-keyring, openssl, pkexec, pcscd, libpcsclite1, cups-client
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Homepage: https://github.com/evg-no-sudo/rdp-manager
 Description: Remote Desktop client for Linux

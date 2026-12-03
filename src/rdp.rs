@@ -46,6 +46,8 @@ extern "C" {
         password: *const c_char,
         domain: *const c_char,
         shared_folder: *const c_char,
+        smartcards: c_int,
+        printer_queue: *const c_char,
         width: u32,
         height: u32,
         keyboard_layout: u32,
@@ -120,6 +122,8 @@ pub struct Config {
     pub domain: String,
     pub password: Zeroizing<String>,
     pub shared_folder: String,
+    pub smartcards: bool,
+    pub printer_queue: String,
     pub width: u32,
     pub height: u32,
     pub keyboard_layout: u32,
@@ -619,6 +623,8 @@ fn run(
         .map_err(|_| tr!("Некорректный домен.", "Invalid domain."))?;
     let shared_folder = CString::new(config.shared_folder.as_str())
         .map_err(|_| tr!("Некорректная общая папка.", "Invalid shared folder."))?;
+    let printer_queue = CString::new(config.printer_queue.as_str())
+        .map_err(|_| tr!("Некорректное имя очереди CUPS.", "Invalid CUPS queue name."))?;
     let pass = CString::new(config.password.as_str()).map_err(|_| {
         tr!(
             "Пароль содержит недопустимый символ.",
@@ -633,6 +639,8 @@ fn run(
             pass.as_ptr(),
             domain.as_ptr(),
             shared_folder.as_ptr(),
+            i32::from(config.smartcards),
+            printer_queue.as_ptr(),
             config.width,
             config.height,
             config.keyboard_layout,
@@ -907,6 +915,8 @@ mod tests {
             domain: String::new(),
             password: Zeroizing::new("fixture-password".into()),
             shared_folder: String::new(),
+            smartcards: false,
+            printer_queue: String::new(),
             width: 640,
             height: 480,
             auto_resize: false,

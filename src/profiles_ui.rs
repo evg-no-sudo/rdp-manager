@@ -541,6 +541,20 @@ fn edit_draft(
         });
     });
     advanced.add_row(&shared_folder);
+    let smartcards = adw::SwitchRow::builder()
+        .title(tr!("Смарт-карты и токены", "Smart Cards and Tokens"))
+        .subtitle(tr!("Перенаправление через PC/SC", "Redirect through PC/SC"))
+        .active(options.smartcards)
+        .build();
+    advanced.add_row(&smartcards);
+    let printer_queue = adw::EntryRow::builder()
+        .title(tr!(
+            "Имя очереди CUPS (необязательно)",
+            "CUPS Queue Name (Optional)"
+        ))
+        .text(&options.printer_queue)
+        .build();
+    advanced.add_row(&printer_queue);
     let advanced_group = adw::PreferencesGroup::new();
     advanced_group.add(&advanced);
     form.append(&advanced_group);
@@ -646,7 +660,7 @@ fn edit_draft(
                 username: username.text().trim().into(),
                 domain: domain.text().trim().into(),
             }, &SessionOptions { keyboard_layout:if keyboard_layout.selected()==0 {0x419}else{0x409},
-                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into() }, folder_update)
+                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printer_queue:printer_queue.text().trim().into() }, folder_update)
         })();
         let id = match result {
             Ok(id) => id,

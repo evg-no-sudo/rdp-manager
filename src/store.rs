@@ -73,6 +73,8 @@ pub struct SessionOptions {
     pub quality: u32,
     pub resolution: u32,
     pub shared_folder: String,
+    pub smartcards: bool,
+    pub printer_queue: String,
 }
 impl Default for SessionOptions {
     fn default() -> Self {
@@ -81,6 +83,8 @@ impl Default for SessionOptions {
             quality: 1,
             resolution: 0,
             shared_folder: String::new(),
+            smartcards: false,
+            printer_queue: String::new(),
         }
     }
 }
@@ -89,6 +93,11 @@ impl SessionOptions {
         if ![0x409, 0x419].contains(&self.keyboard_layout)
             || self.quality > 4
             || self.resolution > 3
+            || self.printer_queue.len() > 127
+            || self
+                .printer_queue
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '#'))
             || (!self.shared_folder.is_empty()
                 && (!std::path::Path::new(&self.shared_folder).is_absolute()
                     || self.shared_folder.chars().any(char::is_control)
@@ -140,7 +149,7 @@ impl Store {
         connection.busy_timeout(std::time::Duration::from_secs(3))?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 7 {
+        if version > 8 {
             return Err(tr!(
                 "База создана более новой версией приложения.",
                 "The database was created by a newer version of the app."
@@ -227,12 +236,21 @@ impl Store {
                 ); PRAGMA user_version=7;",
             )?;
         }
+        if version < 8 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "ALTER TABLE session_options ADD COLUMN smartcards INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE session_options ADD COLUMN printer_queue TEXT NOT NULL DEFAULT '';
+                 PRAGMA user_version=8;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(Self(connection))
     }
 
     pub fn session_options(&self, uid: &str) -> Result<SessionOptions> {
-        let options = self.0.query_row("SELECT keyboard_layout,quality,resolution,shared_folder FROM session_options WHERE profile_uid=?1",
-            [uid], |row| Ok(SessionOptions { keyboard_layout:row.get(0)?, quality:row.get(1)?, resolution:row.get(2)?, shared_folder:row.get(3)? })).optional()?.unwrap_or_default();
+        let options = self.0.query_row("SELECT keyboard_layout,quality,resolution,shared_folder,smartcards,printer_queue FROM session_options WHERE profile_uid=?1",
+            [uid], |row| Ok(SessionOptions { keyboard_layout:row.get(0)?, quality:row.get(1)?, resolution:row.get(2)?, shared_folder:row.get(3)?, smartcards:row.get(4)?, printer_queue:row.get(5)? })).optional()?.unwrap_or_default();
         options.validate()?;
         Ok(options)
     }
@@ -302,9 +320,9 @@ impl Store {
         options.validate()?;
         let transaction = self.0.unchecked_transaction()?;
         let id = self.save(profile)?;
-        self.0.execute("INSERT INTO session_options(profile_uid,keyboard_layout,quality,resolution,shared_folder) VALUES(?1,?2,?3,?4,?5)
-            ON CONFLICT(profile_uid) DO UPDATE SET keyboard_layout=excluded.keyboard_layout,quality=excluded.quality,resolution=excluded.resolution,shared_folder=excluded.shared_folder",
-            params![profile.uid,options.keyboard_layout,options.quality,options.resolution,options.shared_folder])?;
+        self.0.execute("INSERT INTO session_options(profile_uid,keyboard_layout,quality,resolution,shared_folder,smartcards,printer_queue) VALUES(?1,?2,?3,?4,?5,?6,?7)
+            ON CONFLICT(profile_uid) DO UPDATE SET keyboard_layout=excluded.keyboard_layout,quality=excluded.quality,resolution=excluded.resolution,shared_folder=excluded.shared_folder,smartcards=excluded.smartcards,printer_queue=excluded.printer_queue",
+            params![profile.uid,options.keyboard_layout,options.quality,options.resolution,options.shared_folder,options.smartcards,options.printer_queue])?;
         if let Some(folder) = folder {
             self.set_profile_folder(&profile.uid, folder)?;
         }
@@ -716,6 +734,8 @@ mod tests {
         let options = store.session_options("legacy")?;
         assert_eq!(options.quality, 4);
         assert!(options.shared_folder.is_empty());
+        assert!(!options.smartcards);
+        assert!(options.printer_queue.is_empty());
         Ok(())
     }
 
@@ -734,6 +754,8 @@ mod tests {
             quality: 1,
             resolution: 0,
             shared_folder: "/tmp/rdp-share".into(),
+            smartcards: true,
+            printer_queue: "Office_Printer".into(),
         };
         original.id = Some(store.save_with_options(&original, &options)?);
         let mut copy = original.clone();
@@ -747,6 +769,8 @@ mod tests {
             quality: 3,
             resolution: 3,
             shared_folder: "/tmp/other-share".into(),
+            smartcards: false,
+            printer_queue: String::new(),
         };
         store.save_with_options(&copy, &changed)?;
         assert_eq!(store.session_options(&original.uid)?, options);

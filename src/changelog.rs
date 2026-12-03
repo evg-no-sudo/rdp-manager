@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-52", tr!("В профиль добавлен проброс смарт-карт PC/SC и выбранной очереди CUPS.", "Profiles can redirect PC/SC smart cards and a selected CUPS queue.")),
         ("0.1.0-51", tr!("Добавлен пакет для Debian 12 со встроенными графическими библиотеками.", "Added a Debian 12 package with bundled graphical libraries.")),
         ("0.1.0-50", tr!("Тестовый выпуск для проверки перезапуска после обновления.", "Test release for restarting after an update.")),
         ("0.1.0-49", tr!("После успешной установки обновления клиент предлагает перезапуск.", "After a successful update, the app offers to restart.")),

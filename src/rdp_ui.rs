@@ -271,6 +271,8 @@ fn connect_saved(
             domain: profile.domain.clone(),
             password: secret,
             shared_folder,
+            smartcards: options.smartcards,
+            printer_queue: options.printer_queue,
             width,
             height,
             keyboard_layout: options.keyboard_layout,
