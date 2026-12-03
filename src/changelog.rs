@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-50", tr!("Тестовый выпуск для проверки перезапуска после обновления.", "Test release for restarting after an update.")),
         ("0.1.0-49", tr!("После успешной установки обновления клиент предлагает перезапуск.", "After a successful update, the app offers to restart.")),
         ("0.1.0-48", tr!("Тестовый выпуск для проверки установки подписанного обновления из приложения.", "Test release for signed in-app updates.")),
         ("0.1.0-47", tr!("Клиент может проверить подпись DEB и установить обновление через системный запрос прав.", "The app can verify and install a DEB update with system authorization.")),
