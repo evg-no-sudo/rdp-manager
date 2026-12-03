@@ -43,3 +43,15 @@ sh scripts/build-deb.sh
 In-app installation requires the release assets `SHA256SUMS` and `SHA256SUMS.sig`. Generate them with `RDP_RELEASE_SIGNING_KEY=/path/to/key sh scripts/sign-release.sh VERSION target/dist`. Keep the private key outside the repository. The app verifies the signature with its embedded public key and hands the verified DEB to APT through Polkit.
 
 The package and SHA-256 file appear in `target/dist/`. The default profile database is `${XDG_DATA_HOME:-$HOME/.local/share}/rdp-manager/profiles.sqlite3`. See [testing](docs/TESTING.md) and the [roadmap](ROADMAP.en.md).
+
+### Debian 12 build
+
+In a Debian 12 build container, install the FreeRDP and application build dependencies, Meson ≥ 1.2, Python's `packaging` module, Ninja, gettext, `libdrm-dev`, and `patchelf`. The runtime script installs libraries into a private directory inside the container.
+
+```sh
+sh scripts/build-debian12-runtime.sh
+sh scripts/build-h264.sh
+RDP_MANAGER_PRIVATE_GTK=1 sh scripts/build-deb.sh
+```
+
+The `*_debian12_amd64.deb` package bundles GLib, GTK and libadwaita in the application's directory. Debian 12 supplies the remaining libraries.

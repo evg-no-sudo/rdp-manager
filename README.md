@@ -43,3 +43,15 @@ sh scripts/build-deb.sh
 Для установки из приложения приложите к релизу `SHA256SUMS` и `SHA256SUMS.sig`. Создайте их командой `RDP_RELEASE_SIGNING_KEY=/путь/к/ключу sh scripts/sign-release.sh ВЕРСИЯ target/dist`. Закрытый ключ хранится отдельно от репозитория. Клиент проверяет подпись встроенным публичным ключом и передаёт проверенный DEB системному APT через Polkit.
 
 Пакет и SHA-256 находятся в `target/dist/`. База профилей по умолчанию находится в `${XDG_DATA_HOME:-$HOME/.local/share}/rdp-manager/profiles.sqlite3`. См. [проверки](docs/TESTING.md) и [дорожную карту](ROADMAP.md).
+
+### Сборка для Debian 12
+
+В сборочном контейнере Debian 12 установите зависимости FreeRDP и приложения, а также Meson ≥ 1.2, Python-модуль `packaging`, Ninja, gettext, `libdrm-dev` и `patchelf`. Скрипт runtime устанавливает библиотеки в приватный каталог внутри контейнера.
+
+```sh
+sh scripts/build-debian12-runtime.sh
+sh scripts/build-h264.sh
+RDP_MANAGER_PRIVATE_GTK=1 sh scripts/build-deb.sh
+```
+
+Пакет `*_debian12_amd64.deb` включает GLib, GTK и libadwaita в каталоге приложения. Остальные библиотеки устанавливаются из репозитория Debian 12.

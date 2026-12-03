@@ -38,6 +38,7 @@ fn deb_target(os_release: &str) -> Target {
         (Some("ubuntu"), Some("26.04"), _) | (Some("linuxmint"), _, Some("resolute")) => {
             Target::Deb("ubuntu26.04")
         }
+        (Some("debian"), Some("12"), _) => Target::Deb("debian12"),
         (Some("debian"), Some("13"), _) => Target::Deb("debian13"),
         _ => Target::Manual,
     }
@@ -168,7 +169,10 @@ mod tests {
             deb_target("ID=ubuntu\nVERSION_ID=26.04"),
             Target::Deb("ubuntu26.04")
         );
-        assert_eq!(deb_target("ID=debian\nVERSION_ID=12"), Target::Manual);
+        assert_eq!(
+            deb_target("ID=debian\nVERSION_ID=12"),
+            Target::Deb("debian12")
+        );
         assert_eq!(
             deb_target("ID=debian\nVERSION_ID=\"13\""),
             Target::Deb("debian13")

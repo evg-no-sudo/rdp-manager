@@ -19,6 +19,10 @@ sha256sum -- \
     "rdp-manager_${version}_ubuntu24.04_amd64.deb" \
     "rdp-manager_${version}_ubuntu26.04_amd64.deb" \
     "rdp-manager_${version}_debian13_amd64.deb" > "$temp/SHA256SUMS"
+debian12="rdp-manager_${version}_debian12_amd64.deb"
+if [ -f "$debian12" ]; then
+    sha256sum -- "$debian12" >> "$temp/SHA256SUMS"
+fi
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$temp/SHA256SUMS" -out "$temp/SHA256SUMS.sig"
 openssl pkeyutl -verify -pubin -rawin -inkey "$repository/data/release-signing-public.pem" \
     -in "$temp/SHA256SUMS" -sigfile "$temp/SHA256SUMS.sig"
