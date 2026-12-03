@@ -49,7 +49,7 @@ if [ "$private_gtk" = 1 ]; then
     schemas="$app/runtime/share/glib-2.0/schemas"
     install -d "$schemas"
     install -m 644 "$runtime/share/glib-2.0/schemas/"*.xml "$schemas/"
-    "$runtime/bin/glib-compile-schemas" --strict "$schemas"
+    LD_LIBRARY_PATH="$runtime/lib" "$runtime/bin/glib-compile-schemas" --strict "$schemas"
     for library in glib-2.80.5 gtk-4.14.5 libadwaita-1.5.0; do
         install -Dm644 "$root/.deps/debian12-runtime/$library/COPYING" \
             "$stage/usr/share/doc/rdp-manager/copyright.$library"
