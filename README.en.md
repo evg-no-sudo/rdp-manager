@@ -11,7 +11,7 @@ A native RDP client built with Rust, GTK4, libadwaita and FreeRDP. The main test
 - Tabbed sessions, separate windows, and tab return without reconnecting. Tabs and controls share one row in full screen. **Ctrl+Shift+F11** toggles full screen and **Right Ctrl** releases keyboard capture.
 - Dynamic resolution when supported by the server, graphics quality presets and H.264 hardware decoding when supported by the GPU and driver. [H.264 diagnostics](docs/H264.md)
 - Bidirectional text and file clipboard, streamed file and folder transfer between RDP sessions, a sent-byte counter and optional drive redirection. Receiving clipboard files on Linux requires FUSE. Large transfer speeds depend on the server and network.
-- Remote audio playback. Experimental microphone forwarding is enabled with `RDP_MANAGER_MICROPHONE=1`. It has been tested with xrdp. Windows compatibility needs more work.
+- Remote audio playback. In advanced profile settings, audio playback is on and microphone forwarding is off by default. The RDP server must allow audio recording redirection.
 - Local Secret Service password storage and server certificate verification with remembered trust. Manually exchange selected profiles in encrypted bundles via a folder, WebDAV/Nextcloud or SFTP. Bundles exclude RDP passwords and folder assignments. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
 - System, light and dark themes. The interface uses Russian for a Russian system locale and English otherwise. Set a preferred language via **⋮ → Interface language**, then restart the app.
 - PC/SC smart card and token redirection and local CUPS printer redirection. Configure both in the profile’s advanced settings. Tokens require a running `pcscd` service and a reader driver.
@@ -21,7 +21,7 @@ A native RDP client built with Rust, GTK4, libadwaita and FreeRDP. The main test
 The first package targets Linux Mint 22.3, amd64. It includes the tested FreeRDP/WinPR 3.32.2 build, and APT resolves the remaining dependencies. After installation, look for **Linux RDP Manager** in the application menu.
 
 ```sh
-sudo apt install ./target/dist/rdp-manager_0.1.0-57_ubuntu24.04_amd64.deb
+sudo apt install ./target/dist/rdp-manager_0.1.0-58_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 

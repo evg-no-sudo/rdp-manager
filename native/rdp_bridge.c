@@ -101,6 +101,7 @@ struct RdpBridge {
     pBitmapUpdate bitmap_update;
     UINT32 last_codec;
     UINT32 channel_loads;
+    BOOL audio_playback;
     pcRdpgfxSurfaceCommand gfx_command;
     int gdi_ready;
     uint8_t held_keys[512];
@@ -708,9 +709,7 @@ static BOOL load_channels(freerdp* instance) {
         !freerdp_settings_set_bool(ctx->settings, FreeRDP_SupportVideoOptimized, FALSE) ||
         !freerdp_settings_set_bool(ctx->settings, FreeRDP_SupportGeometryTracking, FALSE) ||
         !freerdp_settings_set_bool(ctx->settings, FreeRDP_SupportDisplayControl, TRUE)) return FALSE;
-    const char* audio = getenv("RDP_MANAGER_AUDIO");
-    if ((!audio || strcmp(audio, "off") != 0) &&
-        strstr(freerdp_get_build_config(), "WITH_PULSE=ON")) {
+    if (bridge_of(ctx)->audio_playback) {
         unsigned long latency = 150;
         const char* override = getenv("RDP_MANAGER_AUDIO_LATENCY_MS");
         if (override && *override) {
@@ -876,7 +875,8 @@ static DWORD verify_changed_certificate(freerdp* instance, const char* host, UIN
 }
 
 RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
-    const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, const char* gateway_host, uint16_t gateway_port,
+    const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, int audio_playback, int microphone,
+    const char* gateway_host, uint16_t gateway_port,
     const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height,
     uint32_t keyboard_layout, uint32_t quality, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard) {
     if (!host || !user || !password || !domain || !shared_folder || !frame || !certificate || !port ||
@@ -965,14 +965,14 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     SET_BOOL(FreeRDP_FrameMarkerCommandEnabled, TRUE);
     SET_BOOL(FreeRDP_AudioPlayback, FALSE);
     /* Include microphone setup in the settings FreeRDP saves for redirection. */
-    const char* microphone = getenv("RDP_MANAGER_MICROPHONE");
-    const BOOL mic_requested = microphone && strcmp(microphone, "1") == 0;
-    const BOOL mic_enabled = mic_requested && build && strstr(build, "WITH_PULSE=ON");
+    const BOOL pulse_supported = build && strstr(build, "WITH_PULSE=ON");
+    bridge->audio_playback = audio_playback && pulse_supported;
+    const BOOL mic_enabled = microphone && pulse_supported;
     SET_BOOL(FreeRDP_AudioCapture, mic_enabled);
     if (mic_enabled) {
         const char* const input[] = { "audin", "sys:pulse" };
         if (!freerdp_client_add_dynamic_channel(settings, ARRAYSIZE(input), input)) goto fail;
-    } else if (mic_requested) {
+    } else if (microphone) {
         fprintf(stderr, "[rdp-mic] Microphone requires FreeRDP with PulseAudio support.\n");
     }
     SET_BOOL(FreeRDP_RedirectDrives, FALSE);

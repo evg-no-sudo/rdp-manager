@@ -75,6 +75,8 @@ pub struct SessionOptions {
     pub shared_folder: String,
     pub smartcards: bool,
     pub printers: bool,
+    pub audio_playback: bool,
+    pub microphone: bool,
     pub gateway_host: String,
     pub gateway_port: u16,
     pub gateway_username: String,
@@ -88,6 +90,8 @@ impl Default for SessionOptions {
             shared_folder: String::new(),
             smartcards: false,
             printers: false,
+            audio_playback: true,
+            microphone: false,
             gateway_host: String::new(),
             gateway_port: 443,
             gateway_username: String::new(),
@@ -158,7 +162,7 @@ impl Store {
         connection.busy_timeout(std::time::Duration::from_secs(3))?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 11 {
+        if version > 12 {
             return Err(tr!(
                 "База создана более новой версией приложения.",
                 "The database was created by a newer version of the app."
@@ -280,12 +284,21 @@ impl Store {
             )?;
             tx.commit()?;
         }
+        if version < 12 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE session_options ADD COLUMN audio_playback INTEGER NOT NULL DEFAULT 1;
+                 ALTER TABLE session_options ADD COLUMN microphone INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version=12;",
+            )?;
+            tx.commit()?;
+        }
         Ok(Self(connection))
     }
 
     pub fn session_options(&self, uid: &str) -> Result<SessionOptions> {
-        let options = self.0.query_row("SELECT keyboard_layout,quality,resolution,shared_folder,smartcards,printers,gateway_host,gateway_port,gateway_username FROM session_options WHERE profile_uid=?1",
-            [uid], |row| Ok(SessionOptions { keyboard_layout:row.get(0)?, quality:row.get(1)?, resolution:row.get(2)?, shared_folder:row.get(3)?, smartcards:row.get(4)?, printers:row.get(5)?, gateway_host:row.get(6)?, gateway_port:row.get(7)?, gateway_username:row.get(8)? })).optional()?.unwrap_or_default();
+        let options = self.0.query_row("SELECT keyboard_layout,quality,resolution,shared_folder,smartcards,printers,gateway_host,gateway_port,gateway_username,audio_playback,microphone FROM session_options WHERE profile_uid=?1",
+            [uid], |row| Ok(SessionOptions { keyboard_layout:row.get(0)?, quality:row.get(1)?, resolution:row.get(2)?, shared_folder:row.get(3)?, smartcards:row.get(4)?, printers:row.get(5)?, gateway_host:row.get(6)?, gateway_port:row.get(7)?, gateway_username:row.get(8)?, audio_playback:row.get(9)?, microphone:row.get(10)? })).optional()?.unwrap_or_default();
         options.validate()?;
         Ok(options)
     }
@@ -355,9 +368,9 @@ impl Store {
         options.validate()?;
         let transaction = self.0.unchecked_transaction()?;
         let id = self.save(profile)?;
-        self.0.execute("INSERT INTO session_options(profile_uid,keyboard_layout,quality,resolution,shared_folder,smartcards,printers,gateway_host,gateway_port,gateway_username) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-            ON CONFLICT(profile_uid) DO UPDATE SET keyboard_layout=excluded.keyboard_layout,quality=excluded.quality,resolution=excluded.resolution,shared_folder=excluded.shared_folder,smartcards=excluded.smartcards,printers=excluded.printers,gateway_host=excluded.gateway_host,gateway_port=excluded.gateway_port,gateway_username=excluded.gateway_username",
-            params![profile.uid,options.keyboard_layout,options.quality,options.resolution,options.shared_folder,options.smartcards,options.printers,options.gateway_host,options.gateway_port,options.gateway_username])?;
+        self.0.execute("INSERT INTO session_options(profile_uid,keyboard_layout,quality,resolution,shared_folder,smartcards,printers,gateway_host,gateway_port,gateway_username,audio_playback,microphone) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+            ON CONFLICT(profile_uid) DO UPDATE SET keyboard_layout=excluded.keyboard_layout,quality=excluded.quality,resolution=excluded.resolution,shared_folder=excluded.shared_folder,smartcards=excluded.smartcards,printers=excluded.printers,gateway_host=excluded.gateway_host,gateway_port=excluded.gateway_port,gateway_username=excluded.gateway_username,audio_playback=excluded.audio_playback,microphone=excluded.microphone",
+            params![profile.uid,options.keyboard_layout,options.quality,options.resolution,options.shared_folder,options.smartcards,options.printers,options.gateway_host,options.gateway_port,options.gateway_username,options.audio_playback,options.microphone])?;
         if let Some(folder) = folder {
             self.set_profile_folder(&profile.uid, folder)?;
         }
@@ -771,6 +784,8 @@ mod tests {
         assert!(options.shared_folder.is_empty());
         assert!(!options.smartcards);
         assert!(!options.printers);
+        assert!(options.audio_playback);
+        assert!(!options.microphone);
         Ok(())
     }
 
@@ -791,6 +806,8 @@ mod tests {
             shared_folder: "/tmp/rdp-share".into(),
             smartcards: true,
             printers: true,
+            audio_playback: false,
+            microphone: true,
             gateway_host: "gateway.test".into(),
             gateway_port: 8443,
             gateway_username: "domain\\user".into(),
@@ -809,6 +826,8 @@ mod tests {
             shared_folder: "/tmp/other-share".into(),
             smartcards: false,
             printers: false,
+            audio_playback: true,
+            microphone: false,
             gateway_host: String::new(),
             gateway_port: 443,
             gateway_username: String::new(),

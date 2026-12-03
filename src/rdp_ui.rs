@@ -284,6 +284,8 @@ async fn connect_saved(
             shared_folder,
             smartcards: options.smartcards,
             printers: options.printers,
+            audio_playback: options.audio_playback,
+            microphone: options.microphone,
             gateway_host: options.gateway_host,
             gateway_port: options.gateway_port,
             gateway_username: options.gateway_username,

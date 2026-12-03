@@ -556,6 +556,18 @@ fn edit_draft(
         .active(options.printers)
         .build();
     advanced.add_row(&printers);
+    let audio_playback = adw::SwitchRow::builder()
+        .title(tr!("Звук", "Audio playback"))
+        .subtitle(tr!("Воспроизводить звук удалённого рабочего стола на этом ПК", "Play remote desktop audio on this computer"))
+        .active(options.audio_playback)
+        .build();
+    advanced.add_row(&audio_playback);
+    let microphone = adw::SwitchRow::builder()
+        .title(tr!("Микрофон", "Microphone"))
+        .subtitle(tr!("Передавать звук с этого ПК в удалённый сеанс", "Send microphone audio to the remote session"))
+        .active(options.microphone)
+        .build();
+    advanced.add_row(&microphone);
     let gateway_host = adw::EntryRow::builder()
         .title(tr!("Шлюз RD Gateway (DNS или IP)", "RD Gateway (DNS name or IP)"))
         .text(&options.gateway_host)
@@ -713,7 +725,7 @@ fn edit_draft(
                 username: username.text().trim().into(),
                 domain: domain.text().trim().into(),
             }, &SessionOptions { keyboard_layout:if keyboard_layout.selected()==0 {0x419}else{0x409},
-                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
+                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), audio_playback:audio_playback.is_active(), microphone:microphone.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
                 .map(|id| (id, identity))
         })();
         let (id, gateway_identity) = match result {
