@@ -556,6 +556,38 @@ fn edit_draft(
         .active(options.printers)
         .build();
     advanced.add_row(&printers);
+    let gateway_host = adw::EntryRow::builder()
+        .title(tr!("Шлюз RD Gateway (DNS или IP)", "RD Gateway (DNS name or IP)"))
+        .text(&options.gateway_host)
+        .build();
+    let gateway_port = adw::EntryRow::builder()
+        .title(tr!("Порт шлюза HTTPS", "Gateway HTTPS port"))
+        .text(options.gateway_port.to_string())
+        .build();
+    let gateway = adw::ExpanderRow::builder()
+        .title(tr!("Шлюз удалённых рабочих столов", "Remote Desktop Gateway"))
+        .expanded(!options.gateway_host.is_empty())
+        .build();
+    gateway.add_row(&gateway_host);
+    gateway.add_row(&gateway_port);
+    let gateway_same = adw::SwitchRow::builder()
+        .title(tr!("Использовать данные входа рабочего стола", "Use desktop sign-in credentials"))
+        .active(options.gateway_username.is_empty())
+        .build();
+    let gateway_login = adw::EntryRow::builder()
+        .title(tr!("Логин шлюза", "Gateway username"))
+        .text(&options.gateway_username)
+        .build();
+    let gateway_password = adw::PasswordEntryRow::builder()
+        .title(tr!("Новый пароль шлюза (только на этом ПК)", "New gateway password (this computer only)"))
+        .build();
+    for row in [gateway_login.upcast_ref::<gtk::Widget>(), gateway_password.upcast_ref()] {
+        gateway_same.bind_property("active", row, "visible").invert_boolean().sync_create().build();
+    }
+    gateway.add_row(&gateway_same);
+    gateway.add_row(&gateway_login);
+    gateway.add_row(&gateway_password);
+    advanced.add_row(&gateway);
     let advanced_group = adw::PreferencesGroup::new();
     advanced_group.add(&advanced);
     form.append(&advanced_group);
@@ -646,9 +678,29 @@ fn edit_draft(
             save_error.set_visible(true);
             return;
         }
+        let gateway_value = Zeroizing::new(gateway_password.text().to_string());
         let result = (|| {
             let port = port.text().trim().parse::<u16>()
                 .map_err(|_| tr!("Порт должен быть от 1 до 65535.", "Enter a port from 1 to 65535."))?;
+            let gateway_host = gateway_host.text().trim().to_owned();
+            let gateway_port = if gateway_host.is_empty() || gateway_port.text().trim().is_empty() {
+                443
+            } else {
+                gateway_port.text().trim().parse::<u16>().ok().filter(|port| *port != 0)
+                    .ok_or_else(|| tr!("Порт шлюза должен быть от 1 до 65535.", "Enter a gateway port from 1 to 65535."))?
+            };
+            let gateway_username = if gateway_host.is_empty() || gateway_same.is_active() {
+                String::new()
+            } else {
+                let login = gateway_login.text().trim().to_owned();
+                if login.is_empty() || login.chars().any(char::is_control) ||
+                    login.split_once('\\').is_some_and(|(domain, user)| domain.is_empty() || user.is_empty() || user.contains('\\')) {
+                    return Err(tr!("Укажите логин шлюза.", "Enter a valid gateway username.").into());
+                }
+                login
+            };
+            let identity = (!gateway_username.is_empty())
+                .then(|| secrets::gateway_identity(&gateway_host, gateway_port, &gateway_username));
             let folder_text = folder.text();
             let selected_folder = folder_text.trim();
             let folder_update = (new_profile || selected_folder != initial_folder).then_some(selected_folder);
@@ -661,10 +713,11 @@ fn edit_draft(
                 username: username.text().trim().into(),
                 domain: domain.text().trim().into(),
             }, &SessionOptions { keyboard_layout:if keyboard_layout.selected()==0 {0x419}else{0x409},
-                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active() }, folder_update)
+                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
+                .map(|id| (id, identity))
         })();
-        let id = match result {
-            Ok(id) => id,
+        let (id, gateway_identity) = match result {
+            Ok(saved) => saved,
             Err(message) => {
                 show_error(&save_error, &message.to_string());
                 save_error.set_visible(true);
@@ -675,7 +728,8 @@ fn edit_draft(
         refresh(&save_state);
         let value = Zeroizing::new(password.text().to_string());
         let clear = clear_password.is_active();
-        if value.is_empty() && !clear {
+        let save_gateway = gateway_identity.filter(|_| !gateway_value.is_empty());
+        if value.is_empty() && !clear && save_gateway.is_none() {
             dialog.close();
             return;
         }
@@ -684,9 +738,21 @@ fn edit_draft(
         form.set_sensitive(false);
         let error = save_error.clone();
         let password = password.clone();
+        let gateway_password = gateway_password.clone();
         let uid = uid.clone();
         gtk::glib::MainContext::default().spawn_local(async move {
-            let result = if clear { secrets::clear(&uid).await } else { secrets::store(&uid, &value).await };
+            let result = async {
+                if let Some(identity) = save_gateway {
+                    secrets::store_gateway(&uid, &identity, &gateway_value).await?;
+                    gateway_password.set_text("");
+                }
+                if clear {
+                    secrets::clear(&uid).await?;
+                } else if !value.is_empty() {
+                    secrets::store(&uid, &value).await?;
+                }
+                Ok::<_, &'static str>(())
+            }.await;
             drop(value);
             drop(operation);
             form.set_sensitive(true);
@@ -739,7 +805,10 @@ fn edit_draft(
                 let error = error.clone();
                 gtk::glib::MainContext::default().spawn_local(async move {
                     let result = match secrets::clear(&uid).await {
-                        Ok(()) => state.store.delete(id),
+                        Ok(()) => match secrets::clear_gateway(&uid).await {
+                            Ok(()) => state.store.delete(id),
+                            Err(message) => Err(message.into()),
+                        },
                         Err(message) => Err(message.into()),
                     };
                     drop(operation);

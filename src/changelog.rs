@@ -27,6 +27,9 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-57", tr!("Для RD Gateway можно использовать данные рабочего стола или отдельный логин и пароль.", "RD Gateway supports desktop credentials or a separate username and password.")),
+        ("0.1.0-56", tr!("В профиль добавлены адрес и порт RD Gateway.", "Connection profiles can now specify an RD Gateway address and port.")),
+        ("0.1.0-55", tr!("Обновлена настройка проброса микрофона и добавлена диагностика канала записи.", "Updated microphone redirection setup and added recording channel diagnostics.")),
         ("0.1.0-54", tr!("Исправлено подключение с включённым пробросом принтеров.", "Fixed connections with printer redirection enabled.")),
         ("0.1.0-53", tr!("Переключатель «Принтеры» переносит доступные принтеры CUPS без ввода имени очереди.", "The Printers switch redirects available CUPS printers without a queue name.")),
         ("0.1.0-52", tr!("В профиль добавлен проброс смарт-карт PC/SC и выбранной очереди CUPS.", "Profiles can redirect PC/SC smart cards and a selected CUPS queue.")),

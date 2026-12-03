@@ -8,6 +8,7 @@ fn schema() -> libsecret::Schema {
         HashMap::from([
             ("kind", libsecret::SchemaAttributeType::String),
             ("uid", libsecret::SchemaAttributeType::String),
+            ("gateway", libsecret::SchemaAttributeType::String),
         ]),
     )
 }
@@ -89,6 +90,42 @@ pub async fn clear(uid: &str) -> Result<(), &'static str> {
     libsecret::password_clear_future(Some(&schema()), attributes(uid))
         .await
         .map_err(explain)
+}
+
+fn gateway_attributes<'a>(uid: &'a str, gateway: &'a str) -> HashMap<&'a str, &'a str> {
+    HashMap::from([("kind", "rdp-gateway-password"), ("uid", uid), ("gateway", gateway)])
+}
+
+pub fn gateway_identity(host: &str, port: u16, username: &str) -> String {
+    format!("{host}:{port}/{username}")
+}
+
+pub async fn store_gateway(uid: &str, gateway: &str, password: &str) -> Result<(), &'static str> {
+    libsecret::password_store_future(
+        Some(&schema()),
+        gateway_attributes(uid, gateway),
+        Some(libsecret::COLLECTION_DEFAULT),
+        tr!("Linux RDP Manager — пароль шлюза", "Linux RDP Manager — gateway password"),
+        password,
+    )
+    .await
+    .map_err(explain)
+}
+
+pub async fn lookup_gateway(uid: &str, gateway: &str) -> Result<Option<zeroize::Zeroizing<String>>, &'static str> {
+    libsecret::password_lookup_future(Some(&schema()), gateway_attributes(uid, gateway))
+        .await
+        .map(|value| value.map(|value| zeroize::Zeroizing::new(value.to_string())))
+        .map_err(explain)
+}
+
+pub async fn clear_gateway(uid: &str) -> Result<(), &'static str> {
+    libsecret::password_clear_future(
+        Some(&schema()),
+        HashMap::from([("kind", "rdp-gateway-password"), ("uid", uid)]),
+    )
+    .await
+    .map_err(explain)
 }
 
 fn webdav_attributes(uid: &str) -> HashMap<&str, &str> {
@@ -203,6 +240,14 @@ mod tests {
             clear(&uid).await.unwrap();
             assert!(!exists(&uid).await.unwrap());
             store(&uid, "rdp-test-value").await.unwrap();
+            let gateway = gateway_identity("gateway.test", 443, "user");
+            let other_gateway = gateway_identity("other.test", 443, "user");
+            store_gateway(&uid, &gateway, "gateway-test-password").await.unwrap();
+            assert!(lookup_gateway(&uid, &gateway).await.unwrap().unwrap().as_str() == "gateway-test-password");
+            assert!(lookup_gateway(&uid, &other_gateway).await.unwrap().is_none());
+            clear_gateway(&uid).await.unwrap();
+            assert!(lookup_gateway(&uid, &gateway).await.unwrap().is_none());
+            assert!(lookup_rdp(&uid).await.unwrap().unwrap().as_str() == "rdp-test-value");
             store_webdav(&uid, "webdav-test-token").await.unwrap();
             let token = lookup_webdav(&uid).await.unwrap().unwrap();
             assert!(token.as_str() == "webdav-test-token");

@@ -220,14 +220,14 @@ fn offer_clipboard(
         });
     }
 }
-fn connect_saved(
+async fn connect_saved(
     parent: &adw::ApplicationWindow,
     tabs: &adw::TabView,
     state: Rc<State>,
     uid: &str,
     secret: Zeroizing<String>,
 ) {
-    let result = (|| {
+    let result = async {
         let profile = state
             .store
             .profiles()?
@@ -238,6 +238,17 @@ fn connect_saved(
                 "The connection profile was deleted"
             ))?;
         let options = state.store.session_options(uid)?;
+        let gateway_password = if options.gateway_username.is_empty() {
+            Zeroizing::new(String::new())
+        } else {
+            let gateway = secrets::gateway_identity(
+                &options.gateway_host, options.gateway_port, &options.gateway_username,
+            );
+            secrets::lookup_gateway(uid, &gateway).await?.ok_or(tr!(
+                "Укажите пароль шлюза в настройках профиля.",
+                "Enter the gateway password in the connection profile."
+            ))?
+        };
         let shared_folder = if options.shared_folder.is_empty() {
             String::new()
         } else {
@@ -273,6 +284,10 @@ fn connect_saved(
             shared_folder,
             smartcards: options.smartcards,
             printers: options.printers,
+            gateway_host: options.gateway_host,
+            gateway_port: options.gateway_port,
+            gateway_username: options.gateway_username,
+            gateway_password,
             width,
             height,
             keyboard_layout: options.keyboard_layout,
@@ -280,7 +295,7 @@ fn connect_saved(
             auto_resize: options.resolution == 0,
         };
         Ok::<_, Box<dyn std::error::Error>>((profile, config))
-    })();
+    }.await;
     match result {
         Ok((profile, config)) => open(tabs, state, profile, config),
         Err(error) => {
@@ -312,7 +327,7 @@ pub fn connect(
             return;
         };
         if let Ok(Some(secret)) = result {
-            connect_saved(&parent, &tabs, state, &profile.uid, secret);
+            connect_saved(&parent, &tabs, state, &profile.uid, secret).await;
             return;
         }
         let account = if profile.username.is_empty() {
@@ -386,7 +401,7 @@ pub fn connect(
                 if trace {
                     eprintln!("[rdp-connect] starting session; save_password={remember}");
                 }
-                connect_saved(&parent, &tabs, state.clone(), &uid, secret);
+                connect_saved(&parent, &tabs, state.clone(), &uid, secret).await;
                 drop(parent);
                 drop(tabs);
                 if let Some(secret) = save_password {

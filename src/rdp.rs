@@ -48,6 +48,11 @@ extern "C" {
         shared_folder: *const c_char,
         smartcards: c_int,
         printers: c_int,
+        gateway_host: *const c_char,
+        gateway_port: u16,
+        gateway_username: *const c_char,
+        gateway_domain: *const c_char,
+        gateway_password: *const c_char,
         width: u32,
         height: u32,
         keyboard_layout: u32,
@@ -124,6 +129,10 @@ pub struct Config {
     pub shared_folder: String,
     pub smartcards: bool,
     pub printers: bool,
+    pub gateway_host: String,
+    pub gateway_port: u16,
+    pub gateway_username: String,
+    pub gateway_password: Zeroizing<String>,
     pub width: u32,
     pub height: u32,
     pub keyboard_layout: u32,
@@ -623,12 +632,25 @@ fn run(
         .map_err(|_| tr!("Некорректный домен.", "Invalid domain."))?;
     let shared_folder = CString::new(config.shared_folder.as_str())
         .map_err(|_| tr!("Некорректная общая папка.", "Invalid shared folder."))?;
+    let gateway_host = CString::new(config.gateway_host.as_str())
+        .map_err(|_| tr!("Некорректный адрес шлюза.", "Invalid gateway address."))?;
     let pass = CString::new(config.password.as_str()).map_err(|_| {
         tr!(
             "Пароль содержит недопустимый символ.",
             "The password contains an invalid character."
         )
     })?;
+    let (domain_name, user_name) = config.gateway_username.split_once('\\')
+        .unwrap_or(("", config.gateway_username.as_str()));
+    let gateway_user = CString::new(user_name)
+        .map_err(|_| tr!("Некорректный логин шлюза.", "Invalid gateway username."))?;
+    let gateway_domain = CString::new(domain_name)
+        .map_err(|_| tr!("Некорректный домен шлюза.", "Invalid gateway domain."))?;
+    let gateway_password = Zeroizing::new(config.gateway_password.as_bytes().iter().copied()
+        .chain(std::iter::once(0)).collect::<Vec<_>>());
+    if gateway_password[..gateway_password.len() - 1].contains(&0) {
+        return Err(tr!("Пароль шлюза содержит недопустимый символ.", "The gateway password contains an invalid character.").into());
+    }
     let native = unsafe {
         rdp_manager_new(
             host.as_ptr(),
@@ -639,6 +661,11 @@ fn run(
             shared_folder.as_ptr(),
             i32::from(config.smartcards),
             i32::from(config.printers),
+            gateway_host.as_ptr(),
+            config.gateway_port,
+            gateway_user.as_ptr(),
+            gateway_domain.as_ptr(),
+            gateway_password.as_ptr().cast(),
             config.width,
             config.height,
             config.keyboard_layout,
@@ -649,6 +676,7 @@ fn run(
             clipboard_callback,
         )
     };
+    drop(gateway_password);
     let mut temporary = pass.into_bytes_with_nul();
     temporary.zeroize();
     if native.is_null() {
@@ -915,6 +943,10 @@ mod tests {
             shared_folder: String::new(),
             smartcards: false,
             printers: false,
+            gateway_host: String::new(),
+            gateway_port: 443,
+            gateway_username: String::new(),
+            gateway_password: Zeroizing::new(String::new()),
             width: 640,
             height: 480,
             auto_resize: false,

@@ -6,6 +6,7 @@
 #include <freerdp/update.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
+#include <freerdp/channels/audin.h>
 #include <freerdp/client/rdpgfx.h>
 #include <freerdp/client/disp.h>
 #include <freerdp/client/cliprdr.h>
@@ -592,6 +593,9 @@ int rdp_manager_clipboard_set_files(RdpBridge* bridge, const RdpClipboardFile* f
 }
 static void channel_connected(void* context, const ChannelConnectedEventArgs* event) {
     rdpContext* ctx = context;
+    if (strcmp(event->name, AUDIN_DVC_CHANNEL_NAME) == 0 &&
+        getenv("RDP_MANAGER_TRACE_MICROPHONE"))
+        fprintf(stderr, "[rdp-mic] Server opened AUDIO_INPUT\n");
     if (strcmp(event->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
         RdpBridge* bridge = bridge_of(ctx);
         CliprdrClientContext* clip = event->pInterface;
@@ -701,7 +705,6 @@ static BOOL load_channels(freerdp* instance) {
     rdpContext* ctx = instance->context;
     /* Core recreates the channel manager after PreConnect. Load only here. */
     if (!freerdp_settings_set_bool(ctx->settings, FreeRDP_AudioPlayback, FALSE) ||
-        !freerdp_settings_set_bool(ctx->settings, FreeRDP_AudioCapture, FALSE) ||
         !freerdp_settings_set_bool(ctx->settings, FreeRDP_SupportVideoOptimized, FALSE) ||
         !freerdp_settings_set_bool(ctx->settings, FreeRDP_SupportGeometryTracking, FALSE) ||
         !freerdp_settings_set_bool(ctx->settings, FreeRDP_SupportDisplayControl, TRUE)) return FALSE;
@@ -723,17 +726,10 @@ static BOOL load_channels(freerdp* instance) {
         if (!freerdp_client_add_static_channel(ctx->settings, ARRAYSIZE(sound), sound) ||
             !freerdp_client_add_dynamic_channel(ctx->settings, ARRAYSIZE(sound), sound)) return FALSE;
     }
-    const char* microphone = getenv("RDP_MANAGER_MICROPHONE");
-    if (microphone && strcmp(microphone, "1") == 0) {
-        if (strstr(freerdp_get_build_config(), "WITH_PULSE=ON")) {
-            const char* const input[] = { "audin", "sys:pulse" };
-            if (!freerdp_client_add_dynamic_channel(ctx->settings, ARRAYSIZE(input), input))
-                return FALSE;
-        } else {
-            fprintf(stderr, "[rdp-audio] Microphone requires FreeRDP with PulseAudio support.\n");
-        }
-    }
     if (!freerdp_client_load_addins(ctx->channels, ctx->settings)) return FALSE;
+    if (getenv("RDP_MANAGER_TRACE_MICROPHONE"))
+        fprintf(stderr, "[rdp-mic] Audio capture advertised: %d\n",
+            freerdp_settings_get_bool(ctx->settings, FreeRDP_AudioCapture));
     bridge_of(ctx)->channel_loads++;
     return TRUE;
 }
@@ -880,10 +876,11 @@ static DWORD verify_changed_certificate(freerdp* instance, const char* host, UIN
 }
 
 RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
-    const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, uint32_t width, uint32_t height,
+    const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, const char* gateway_host, uint16_t gateway_port,
+    const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height,
     uint32_t keyboard_layout, uint32_t quality, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard) {
     if (!host || !user || !password || !domain || !shared_folder || !frame || !certificate || !port ||
-        !clipboard || !width || !height || width > 8192 || height > 8192 || (uint64_t)width * height > 16777216) return NULL;
+        !clipboard || !gateway_host || (*gateway_host && !gateway_port) || !width || !height || width > 8192 || height > 8192 || (uint64_t)width * height > 16777216) return NULL;
     RdpBridge* bridge = calloc(1, sizeof(*bridge));
     if (!bridge) return NULL;
     atomic_init(&bridge->cancelled, 0);
@@ -922,6 +919,17 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     SET_STRING(FreeRDP_Password, password);
     SET_STRING(FreeRDP_Domain, domain);
     SET_UINT(FreeRDP_ServerPort, port);
+    if (*gateway_host) {
+        SET_STRING(FreeRDP_GatewayHostname, gateway_host);
+        SET_UINT(FreeRDP_GatewayPort, gateway_port);
+        SET_BOOL(FreeRDP_GatewayUseSameCredentials, !*gateway_user);
+        if (*gateway_user) {
+            SET_STRING(FreeRDP_GatewayUsername, gateway_user);
+            SET_STRING(FreeRDP_GatewayDomain, gateway_domain);
+            SET_STRING(FreeRDP_GatewayPassword, gateway_password);
+        }
+        if (!freerdp_set_gateway_usage_method(settings, TSC_PROXY_MODE_DIRECT)) goto fail;
+    }
     SET_UINT(FreeRDP_DesktopWidth, width);
     SET_UINT(FreeRDP_DesktopHeight, height);
     SET_UINT(FreeRDP_ColorDepth, 32);
@@ -956,6 +964,17 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     SET_BOOL(FreeRDP_AltSecFrameMarkerSupport, TRUE);
     SET_BOOL(FreeRDP_FrameMarkerCommandEnabled, TRUE);
     SET_BOOL(FreeRDP_AudioPlayback, FALSE);
+    /* Include microphone setup in the settings FreeRDP saves for redirection. */
+    const char* microphone = getenv("RDP_MANAGER_MICROPHONE");
+    const BOOL mic_requested = microphone && strcmp(microphone, "1") == 0;
+    const BOOL mic_enabled = mic_requested && build && strstr(build, "WITH_PULSE=ON");
+    SET_BOOL(FreeRDP_AudioCapture, mic_enabled);
+    if (mic_enabled) {
+        const char* const input[] = { "audin", "sys:pulse" };
+        if (!freerdp_client_add_dynamic_channel(settings, ARRAYSIZE(input), input)) goto fail;
+    } else if (mic_requested) {
+        fprintf(stderr, "[rdp-mic] Microphone requires FreeRDP with PulseAudio support.\n");
+    }
     SET_BOOL(FreeRDP_RedirectDrives, FALSE);
     if (shared_folder[0]) {
         const char* const params[] = { "drive", "RDP-Share", shared_folder };
