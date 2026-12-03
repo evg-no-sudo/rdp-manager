@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-48", tr!("Тестовый выпуск для проверки установки подписанного обновления из приложения.", "Test release for signed in-app updates.")),
         ("0.1.0-47", tr!("Клиент может проверить подпись DEB и установить обновление через системный запрос прав.", "The app can verify and install a DEB update with system authorization.")),
         ("0.1.0-46", tr!("При запуске клиент проверяет обновления. Если есть новая версия, кнопка «↑ Обновление» открывает её страницу на GitHub.", "The app checks for updates at launch. When a new build is available, the ↑ Update button opens its GitHub release page.")),
         ("0.1.0-45", tr!("Убрана дублирующая ссылка на сайт в разделе «О программе».", "Removed the duplicate website link from the About dialog.")),
