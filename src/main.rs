@@ -22,6 +22,14 @@ use adw::prelude::*;
 
 const APP_ID: &str = "io.github.rdpmanager.RdpManager";
 
+fn build_version() -> String {
+    format!(
+        "{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        include_str!("../data/deb-revision").trim()
+    )
+}
+
 fn theme_scheme(theme: &str) -> Option<adw::ColorScheme> {
     match theme {
         "system" => Some(adw::ColorScheme::Default),

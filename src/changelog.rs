@@ -16,11 +16,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     content.set_margin_start(20);
     content.set_margin_end(20);
 
-    let version = format!(
-        "{}-{}",
-        env!("CARGO_PKG_VERSION"),
-        include_str!("../data/deb-revision").trim()
-    );
+    let version = crate::build_version();
     content.append(
         &gtk::Label::builder()
             .label(tr_format!(
@@ -31,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-43", tr!("Добавлен раздел «О программе» с версией, лицензией и ссылками проекта.", "Added an About dialog with the version, license and project links.")),
         ("0.1.0-42", tr!("При смене сертификата сравните отпечатки и подтвердите замену сохранённого доверия.", "When the server certificate changes, compare fingerprints and confirm whether to replace saved trust.")),
         ("0.1.0-41", tr!("Повторное подключение к профилю закрывает предыдущую вкладку. После обрыва связи клиент пытается восстановить сеанс в той же вкладке.", "Opening a profile again closes its previous tab. After a network interruption, the client tries to restore the session in the same tab.")),
         ("0.1.0-40", tr!("Enter подтверждает пароль, а подключение запускается без ожидания системного хранилища.", "Enter submits the password, and connections start without waiting for the system keyring.")),

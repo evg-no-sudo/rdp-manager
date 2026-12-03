@@ -481,6 +481,25 @@ fn install_fullscreen_connections(
     window.add_controller(clicks);
 }
 
+fn show_about(parent: &adw::ApplicationWindow, _: Rc<State>) {
+    const REPOSITORY: &str = "https://github.com/evg-no-sudo/rdp-manager";
+    let dialog = adw::AboutDialog::builder()
+        .application_name("Linux RDP Manager")
+        .application_icon(crate::APP_ID)
+        .version(crate::build_version())
+        .comments(tr!(
+            "Клиент удалённого рабочего стола для Linux на базе FreeRDP.",
+            "A FreeRDP-based remote desktop client for Linux."
+        ))
+        .website(REPOSITORY)
+        .issue_url(format!("{REPOSITORY}/issues"))
+        .license_type(gtk::License::Apache20)
+        .build();
+    dialog.add_link(tr!("Репозиторий GitHub", "GitHub Repository"), REPOSITORY);
+    dialog.add_link(tr!("Релизы", "Releases"), &format!("{REPOSITORY}/releases"));
+    dialog.present(Some(parent));
+}
+
 pub fn create_window(
     app: &adw::Application,
     state: Rc<State>,
@@ -629,6 +648,7 @@ fn create_session_window(
         Some(tr!("Что нового…", "What's New…")),
         Some("win.changelog"),
     );
+    menu.append(Some(tr!("О программе…", "About…")), Some("win.about"));
     let more = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text(tr!("Дополнительные действия", "More Actions"))
@@ -674,6 +694,7 @@ fn create_session_window(
         ("sftp", crate::sftp_ui::show),
         ("history", crate::rdp_ui::history),
         ("changelog", crate::changelog::show),
+        ("about", show_about),
     ] {
         let action = gtk::gio::SimpleAction::new(name, None);
         let weak_window = window.downgrade();
