@@ -272,7 +272,7 @@ fn connect_saved(
             password: secret,
             shared_folder,
             smartcards: options.smartcards,
-            printer_queue: options.printer_queue,
+            printers: options.printers,
             width,
             height,
             keyboard_layout: options.keyboard_layout,

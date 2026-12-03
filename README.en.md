@@ -13,14 +13,14 @@ A native RDP client built with Rust, GTK4, libadwaita and FreeRDP. The main test
 - Remote audio playback. Experimental microphone forwarding is enabled with `RDP_MANAGER_MICROPHONE=1`. It has been tested with xrdp. Windows compatibility needs more work.
 - Local Secret Service password storage and server certificate verification with remembered trust. Manually exchange selected profiles in encrypted bundles via a folder, WebDAV/Nextcloud or SFTP. Bundles exclude RDP passwords and folder assignments. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
 - System, light and dark themes. The interface uses Russian for a Russian system locale and English otherwise. Set a preferred language via **⋮ → Interface language**, then restart the app.
-- PC/SC smart card and token redirection and forwarding of one local CUPS queue. Configure both in the profile’s advanced settings. Tokens require a running `pcscd` service and a reader driver. Use `lpstat -p` to find the queue name.
+- PC/SC smart card and token redirection and local CUPS printer redirection. Configure both in the profile’s advanced settings. Tokens require a running `pcscd` service and a reader driver.
 
 ## Install
 
 The first package targets Linux Mint 22.3, amd64. It includes the tested FreeRDP/WinPR 3.32.2 build, and APT resolves the remaining dependencies. After installation, look for **Linux RDP Manager** in the application menu.
 
 ```sh
-sudo apt install ./target/dist/rdp-manager_0.1.0-52_ubuntu24.04_amd64.deb
+sudo apt install ./target/dist/rdp-manager_0.1.0-53_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 

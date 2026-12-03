@@ -547,14 +547,15 @@ fn edit_draft(
         .active(options.smartcards)
         .build();
     advanced.add_row(&smartcards);
-    let printer_queue = adw::EntryRow::builder()
-        .title(tr!(
-            "Имя очереди CUPS (необязательно)",
-            "CUPS Queue Name (Optional)"
+    let printers = adw::SwitchRow::builder()
+        .title(tr!("Принтеры", "Printers"))
+        .subtitle(tr!(
+            "Перенаправлять принтеры из CUPS",
+            "Redirect printers from CUPS"
         ))
-        .text(&options.printer_queue)
+        .active(options.printers)
         .build();
-    advanced.add_row(&printer_queue);
+    advanced.add_row(&printers);
     let advanced_group = adw::PreferencesGroup::new();
     advanced_group.add(&advanced);
     form.append(&advanced_group);
@@ -660,7 +661,7 @@ fn edit_draft(
                 username: username.text().trim().into(),
                 domain: domain.text().trim().into(),
             }, &SessionOptions { keyboard_layout:if keyboard_layout.selected()==0 {0x419}else{0x409},
-                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printer_queue:printer_queue.text().trim().into() }, folder_update)
+                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active() }, folder_update)
         })();
         let id = match result {
             Ok(id) => id,
