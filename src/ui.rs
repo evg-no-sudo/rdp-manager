@@ -554,6 +554,9 @@ fn create_session_window(
     let detach = gtk::Button::with_label(tr!("В отдельное окно", "Move to New Window"));
     header.pack_start(&toggle);
     header.pack_end(&detach);
+    if main_window {
+        crate::updates::check_on_startup(&header);
+    }
     let return_tab = origin.as_ref().map(|_| {
         let button = gtk::Button::with_label(tr!("Вернуть вкладку", "Return Tab"));
         header.pack_end(&button);

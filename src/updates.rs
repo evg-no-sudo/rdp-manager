@@ -61,6 +61,35 @@ fn fetch_update() -> Result<Option<String>, Box<dyn std::error::Error>> {
     ))
 }
 
+async fn request_update() -> Result<Option<String>, String> {
+    gio::spawn_blocking(|| fetch_update().map_err(|error| error.to_string()))
+        .await
+        .map_err(|_| "Update check interrupted".to_owned())?
+}
+
+fn open_release(tag: &str) {
+    let url = format!("{REPOSITORY}/releases/tag/{tag}");
+    let _ = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>);
+}
+
+pub fn check_on_startup(header: &adw::HeaderBar) {
+    let button = gtk::Button::with_label(tr!("↑ Обновление", "↑ Update"));
+    button.set_visible(false);
+    button.set_tooltip_text(Some(tr!(
+        "Открыть релиз на GitHub",
+        "Open the release on GitHub"
+    )));
+    header.pack_end(&button);
+
+    let button = button.downgrade();
+    glib::MainContext::default().spawn_local(async move {
+        if let (Ok(Some(tag)), Some(button)) = (request_update().await, button.upgrade()) {
+            button.connect_clicked(move |_| open_release(&tag));
+            button.set_visible(true);
+        }
+    });
+}
+
 pub fn check(parent: &adw::AboutDialog) {
     let dialog = adw::AlertDialog::builder()
         .heading(tr!("Проверка обновлений", "Check for Updates"))
@@ -76,24 +105,21 @@ pub fn check(parent: &adw::AboutDialog) {
 
     let weak_dialog = dialog.downgrade();
     glib::MainContext::default().spawn_local(async move {
-        let result = gio::spawn_blocking(|| fetch_update().map_err(|error| error.to_string())).await;
+        let result = request_update().await;
         let Some(dialog) = weak_dialog.upgrade() else {
             return;
         };
         match result {
-            Ok(Ok(Some(tag))) => {
+            Ok(Some(tag)) => {
                 let version = tag.trim_start_matches('v');
                 dialog.set_body(&tr_format!(
                     "Доступна версия {version}. На странице релиза можно скачать пакет для своей системы.",
                     "Version {version} is available. You can download the package for your system from the release page."
                 ));
                 dialog.add_response("release", tr!("Открыть релиз", "Open Release"));
-                let url = format!("{REPOSITORY}/releases/tag/{tag}");
-                dialog.connect_response(Some("release"), move |_, _| {
-                    let _ = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>);
-                });
+                dialog.connect_response(Some("release"), move |_, _| open_release(&tag));
             }
-            Ok(Ok(None)) => dialog.set_body(tr!(
+            Ok(None) => dialog.set_body(tr!(
                 "Новых версий нет.",
                 "No newer version is available."
             )),

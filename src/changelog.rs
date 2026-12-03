@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("0.1.0-46", tr!("При запуске клиент проверяет обновления. Если есть новая версия, кнопка «↑ Обновление» открывает её страницу на GitHub.", "The app checks for updates at launch. When a new build is available, the ↑ Update button opens its GitHub release page.")),
         ("0.1.0-45", tr!("Убрана дублирующая ссылка на сайт в разделе «О программе».", "Removed the duplicate website link from the About dialog.")),
         ("0.1.0-44", tr!("В разделе «О программе» появилась ручная проверка обновлений.", "Added a manual update check to the About dialog.")),
         ("0.1.0-43", tr!("Добавлен раздел «О программе» с версией, лицензией и ссылками проекта.", "Added an About dialog with the version, license and project links.")),
