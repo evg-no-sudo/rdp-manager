@@ -482,7 +482,8 @@ fn install_fullscreen_connections(
 }
 
 fn show_about(parent: &adw::ApplicationWindow, _: Rc<State>) {
-    const REPOSITORY: &str = "https://github.com/evg-no-sudo/rdp-manager";
+    use crate::updates::REPOSITORY;
+    const CHECK_UPDATES: &str = "rdp-manager:check-updates";
     let dialog = adw::AboutDialog::builder()
         .application_name("Linux RDP Manager")
         .application_icon(crate::APP_ID)
@@ -497,6 +498,17 @@ fn show_about(parent: &adw::ApplicationWindow, _: Rc<State>) {
         .build();
     dialog.add_link(tr!("Репозиторий GitHub", "GitHub Repository"), REPOSITORY);
     dialog.add_link(tr!("Релизы", "Releases"), &format!("{REPOSITORY}/releases"));
+    dialog.add_link(
+        tr!("Проверить обновления", "Check for Updates"),
+        CHECK_UPDATES,
+    );
+    dialog.connect_activate_link(|dialog, url| {
+        if url == CHECK_UPDATES {
+            crate::updates::check(dialog);
+            return true;
+        }
+        false
+    });
     dialog.present(Some(parent));
 }
 
