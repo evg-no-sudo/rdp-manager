@@ -2,27 +2,21 @@
 
 [Русский](ROADMAP.md) · [Project overview](README.en.md)
 
-## Near-term priorities
+## Linux priorities
 
-1. Verify DEB installation, X11 and native Wayland across Cinnamon, GNOME and KDE Plasma. Test keyboard shortcuts, HiDPI, clipboard transfers, Secret Service and window behavior. Consider AppImage after checking dependencies across multiple distributions.
-2. Add recovery after network interruptions with bounded retries and explicit cancellation. Test full screen across multiple monitors.
-3. Benchmark responsiveness and large transfers on Windows RDS and xrdp against mstsc, FreeRDP and Remmina. Verify active hardware decoding on Intel, AMD and NVIDIA, then reduce frame copies and evaluate zero-copy rendering. [Performance plan](docs/PERFORMANCE.md)
-4. Add on-demand sync, followed by optional background sync. Merge independent edits safely, surface conflicts, and propagate deletions and groups. Share the mechanism across folder, WebDAV and SFTP backends, then add SMB. Secrets stay on each device. [Sync requirements](docs/SYNC.md)
-5. Add optional Kerberos SSO using a user ticket without joining the computer to the domain. Verify microphone forwarding on Windows, then consider printers, smart cards and USB.
-6. Maintain Russian and English interface strings and both versions of the main documentation as features are added.
+1. **Stable release.** Test RD Gateway with shared and separate credentials and verify certificate replacement for the gateway and the target server. Exercise automatic reconnect after a network interruption or server restart and verify cancellation. Report which stage failed when a connection cannot be established.
+2. **Profile sync.** Start with Nextcloud/WebDAV. Add on-demand two-way sync, followed by optional startup and background sync. Sync groups and connection settings, including RD Gateway and audio, with explicit conflict resolution and deletion propagation. Keep manual exchange backward compatible. Extend the same mechanism to folders and SFTP, then assess SMB. Passwords and keys stay on each device. [Sync requirements](docs/SYNC.md)
+3. **File transfers and performance.** Show progress, speed, result and cancellation per transfer. Benchmark Windows RDS and xrdp transfers in both directions. Verify hardware decoding on Intel, AMD and NVIDIA, input latency, and multi-monitor fullscreen. [Performance plan](docs/PERFORMANCE.md)
+4. **Devices and sign-in.** Expand coverage of existing PC/SC and CUPS redirection on Windows RDS and xrdp. Test token reinsertion and print a test page. Track direct USB redirection and optional ticket-based Kerberos SSO without joining the computer to the domain as separate tasks.
 
-## Package matrix
+## Packaging and validation
 
-| Target | Package and validation |
-| --- | --- |
-| Mint 22.3 / Ubuntu 24.04 LTS | Current Mint DEB. Verify installation from stock Ubuntu repositories and startup under X11 and Wayland. |
-| Debian 13 / newer Ubuntu LTS releases | Build a separate DEB on each base release, including FreeRDP with our clipboard patch. Check dependencies and installation on clean systems. |
-| Debian 12 | Evaluate a build with a separate GTK/libadwaita runtime. System GTK 4.8 is below the required GTK 4.14. Consider Flatpak after testing clipboard files and FUSE in its sandbox. |
-| Arch Linux | Create a PKGBUILD, build with makepkg in a clean Arch environment, and test installation with pacman. Consider AUR publication once a public source is available. |
-| RHEL | Start with a separate RPM for RHEL 10. Verify AppStream, FreeRDP dependencies and FUSE permissions with SELinux enabled. Evaluate RHEL 9 separately. |
+- **DEB.** Keep separate amd64 builds for Ubuntu 24.04 / Mint 22.3, Ubuntu 26.04, Debian 12 and Debian 13. Automate builds, signing, and upgrade checks from the preceding version. The Debian 12 package bundles compatible graphical libraries.
+- **Desktop environments.** Test Cinnamon, GNOME and KDE Plasma on X11 and Wayland where available. Cover HiDPI, keyboard capture, Secret Service, files and audio. Test microphones with servers that allow audio recording redirection.
+- **Next formats.** Start with AppImage and test updates. For Flatpak, validate clipboard files, password storage and smart-card access. Assess Arch and RHEL packages after testing portable formats.
 
-For each package, test upgrades, desktop launcher startup, Windows and xrdp connections, password storage, sound and file transfers. A container can validate installation and dependencies. Graphics, keyboard capture, GPU decoding and file clipboard need a full desktop session.
+## Android
 
-## After Linux stabilizes
-
-Evaluate an Android version. Profile models, encryption, exchange format and merge logic can be shared. Adapt the interface, touch input, credential storage and session lifecycle separately. Verify clipboard files, background sync and Kerberos before claiming support.
+1. **Test APK for arm64-v8a.** Use FreeRDP's Android build and a separate Kotlin UI. Test one session against Windows and xrdp, certificate handling, touch input, the on-screen keyboard, Russian input and text clipboard.
+2. **Shared profiles.** Reuse the Rust data format, encryption and sync logic. Add Nextcloud profile import, RD Gateway and audio. Store passwords locally using Android facilities.
+3. **Phone testing.** Verify Bluetooth keyboard input and resuming a session after switching apps. Start file transfers with explicit selection and saving through the system picker, then evaluate clipboard files and background sync.

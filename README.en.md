@@ -1,27 +1,35 @@
 # Linux RDP Manager
 
-[Русский](README.md) · [Roadmap](ROADMAP.en.md)
+[Русский](README.md) · [Roadmap](ROADMAP.en.md) · [Releases](https://github.com/evg-no-sudo/rdp-manager/releases)
 
-A native RDP client built with Rust, GTK4, libadwaita and FreeRDP. The main tested environment is Linux Mint 22.3 with Cinnamon on X11, connecting to Windows RDP and Linux/xrdp servers. KDE Plasma, GNOME and native Wayland are target environments. Full coverage is still pending.
+Native RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to Windows RDP and Linux/xrdp. The project targets Cinnamon, GNOME and KDE Plasma on X11 and Wayland.
 
 ## Features
 
-- Per-profile RD Gateway address and port, with desktop or separate gateway credentials. Gateway passwords are stored locally in Secret Service.
-- SQLite profiles, search, history and collapsible folders. Sort connections within folders by successful connection count or by name. Selectively import RDP profiles and groups from Remmina, or duplicate profiles locally.
-- Tabbed sessions, separate windows, and tab return without reconnecting. Tabs and controls share one row in full screen. **Ctrl+Shift+F11** toggles full screen and **Right Ctrl** releases keyboard capture.
-- Dynamic resolution when supported by the server, graphics quality presets and H.264 hardware decoding when supported by the GPU and driver. [H.264 diagnostics](docs/H264.md)
-- Bidirectional text and file clipboard, streamed file and folder transfer between RDP sessions, a sent-byte counter and optional drive redirection. Receiving clipboard files on Linux requires FUSE. Large transfer speeds depend on the server and network.
-- Remote audio playback. In advanced profile settings, audio playback is on and microphone forwarding is off by default. The RDP server must allow audio recording redirection.
-- Local Secret Service password storage and server certificate verification with remembered trust. Manually exchange selected profiles in encrypted bundles via a folder, WebDAV/Nextcloud or SFTP. Bundles exclude RDP passwords and folder assignments. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
-- System, light and dark themes. The interface uses Russian for a Russian system locale and English otherwise. Set a preferred language via **⋮ → Interface language**, then restart the app.
-- PC/SC smart card and token redirection and local CUPS printer redirection. Configure both in the profile’s advanced settings. Tokens require a running `pcscd` service and a reader driver.
+- **Connection profiles.** SQLite storage, history, search, collapsible folders and sorting by usage or name. Clone profiles or selectively import RDP profiles and groups from Remmina.
+- **Sessions.** Tabs and separate windows, moving tabs back without reconnecting, and a compact fullscreen bar with tabs and a right-click connection list. Reopening a profile replaces its previous tab. The client attempts to reconnect in the same tab after a network interruption.
+- **Display and input.** Automatic resolution when supported by the server, graphics quality presets, and H.264 hardware decoding with a compatible GPU and driver. Keyboard capture can be toggled with the mouse. Right **Ctrl** releases capture and **Ctrl+Shift+F11** toggles fullscreen. [H.264 diagnostics](docs/H264.md)
+- **Gateway and security.** RD Gateway host and HTTPS port per profile. Use the desktop credentials or a separate gateway login and password. Passwords are stored in the local Secret Service. If a certificate changes, the client displays both fingerprints and lets you explicitly accept and remember the replacement.
+- **Clipboard and files.** Bidirectional text, files and folders, streaming transfers between RDP sessions, a transfer counter and optional shared-folder redirection. Receiving clipboard files on Linux requires FUSE.
+- **Audio and devices.** Independent playback and microphone switches per profile. Playback defaults to on and microphone forwarding to off. The server must allow audio recording redirection. Optional PC/SC smart card and token forwarding and local CUPS printer redirection.
+- **Profile exchange.** Manual encrypted transfer of selected profiles and groups through a folder, WebDAV/Nextcloud or SFTP. SFTP supports SSH keys and passwords. Passwords remain local. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
+- **Interface and updates.** System, light and dark themes, Russian and English UI with system detection and manual selection. Includes What's New and About, automatic and manual update checks, and installation of verified DEB updates with system authorization and an option to restart.
 
-## Install
+## Installation
 
-The first package targets Linux Mint 22.3, amd64. It includes the tested FreeRDP/WinPR 3.32.2 build, and APT resolves the remaining dependencies. After installation, look for **Linux RDP Manager** in the application menu.
+Download the DEB for your system from [0.1.0-58 Beta](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-58-beta). All packages are amd64. Debian 12 bundles compatible GLib, GTK and libadwaita. The release includes signed checksums.
+
+| System | Package |
+| --- | --- |
+| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_0.1.0-58_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 | `rdp-manager_0.1.0-58_ubuntu26.04_amd64.deb` |
+| Debian 12 | `rdp-manager_0.1.0-58_debian12_amd64.deb` |
+| Debian 13 | `rdp-manager_0.1.0-58_debian13_amd64.deb` |
+
+For Mint 22.3 or Ubuntu 24.04, run from the download directory
 
 ```sh
-sudo apt install ./target/dist/rdp-manager_0.1.0-58_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_0.1.0-58_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
@@ -57,3 +65,7 @@ RDP_MANAGER_PRIVATE_GTK=1 sh scripts/build-deb.sh
 ```
 
 The `*_debian12_amd64.deb` package bundles GLib, GTK and libadwaita in the application's directory. Debian 12 supplies the remaining libraries.
+
+## License
+
+[Apache-2.0](LICENSE)
