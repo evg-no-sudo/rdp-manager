@@ -4,6 +4,8 @@
 
 Native RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to Windows RDP and Linux/xrdp. The project targets Cinnamon, GNOME and KDE Plasma on X11 and Wayland.
 
+![Active RDP session with the connections sidebar](docs/screenshots/rdp-session.png)
+
 ## Features
 
 - **Connection profiles.** SQLite storage, history, search, collapsible folders and sorting by usage or name. Clone profiles or selectively import RDP profiles and groups from Remmina.
@@ -14,6 +16,16 @@ Native RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Conne
 - **Audio and devices.** Independent playback and microphone switches per profile. Playback defaults to on and microphone forwarding to off. The server must allow audio recording redirection. Optional PC/SC smart card and token forwarding and local CUPS printer redirection.
 - **Profile exchange.** Manual encrypted transfer of selected profiles and groups through a folder, WebDAV/Nextcloud or SFTP. SFTP supports SSH keys and passwords. Passwords remain local. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
 - **Interface and updates.** System, light and dark themes, Russian and English UI with system detection and manual selection. Includes What's New and About, automatic and manual update checks, and installation of verified DEB updates with system authorization and an option to restart.
+
+## Screenshots
+
+**Connection profile settings and profile groups**
+
+![Connection profile settings and profile groups](docs/screenshots/connection-profile.png)
+
+**Fullscreen session with the right-click connection menu**
+
+![Fullscreen session with the right-click connection menu](docs/screenshots/fullscreen-menu.png)
 
 ## Installation
 
