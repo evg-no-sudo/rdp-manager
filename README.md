@@ -33,6 +33,18 @@ sudo apt install ./rdp-manager_0.1.0-58_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
+### AppImage (x86-64)
+
+Скачайте AppImage и файл SHA-256 со [страницы релиза](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-58-beta). Запустите из папки загрузки:
+
+```sh
+sha256sum -c rdp-manager_0.1.0-58_x86_64.AppImage.sha256
+chmod +x rdp-manager_0.1.0-58_x86_64.AppImage
+./rdp-manager_0.1.0-58_x86_64.AppImage
+```
+
+[Совместимость, проверенные сценарии и сборка](docs/APPIMAGE.md).
+
 ## Сборка
 
 Для разработки нужны Rust/Cargo, pkg-config, dev-пакеты GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL и zlib. Для сохранения паролей в пользовательском сеансе должен работать провайдер Secret Service.

@@ -33,6 +33,18 @@ sudo apt install ./rdp-manager_0.1.0-58_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
+### AppImage (x86-64)
+
+Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-58-beta). Run from the download directory:
+
+```sh
+sha256sum -c rdp-manager_0.1.0-58_x86_64.AppImage.sha256
+chmod +x rdp-manager_0.1.0-58_x86_64.AppImage
+./rdp-manager_0.1.0-58_x86_64.AppImage
+```
+
+Bidirectional RDP file clipboard transfers were verified with Debian 12 xrdp and the AppImage running on CachyOS under X11 and Wayland. If FUSE mounting is unavailable, use `--appimage-extract-and-run` to start the application. Incoming RDP file clipboard transfers still require FUSE. See the [compatibility and build guide](docs/APPIMAGE.md) (Russian).
+
 ## Build
 
 Development requires Rust/Cargo, pkg-config and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib. Password storage requires a Secret Service provider in the user's session.
