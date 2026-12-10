@@ -170,19 +170,18 @@ fn install_update(parent: &gtk::Widget, tag: String, platform: &'static str) {
     });
 }
 
-pub fn check_on_startup(header: &adw::HeaderBar) {
+pub fn check_on_startup() -> gtk::Button {
     let button = gtk::Button::with_label(tr!("↑ Обновление", "↑ Update"));
     button.set_visible(false);
     button.set_tooltip_text(Some(tr!("Доступно обновление", "Update available")));
-    header.pack_end(&button);
-
-    let button = button.downgrade();
+    let weak_button = button.downgrade();
     glib::MainContext::default().spawn_local(async move {
-        if let (Ok(Some(tag)), Some(button)) = (request_update().await, button.upgrade()) {
+        if let (Ok(Some(tag)), Some(button)) = (request_update().await, weak_button.upgrade()) {
             button.connect_clicked(move |button| offer_update(button, &tag));
             button.set_visible(true);
         }
     });
+    button
 }
 
 pub fn check(parent: &adw::AboutDialog) {

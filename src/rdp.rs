@@ -64,6 +64,13 @@ extern "C" {
         certificate: CertCallback,
         clipboard: ClipboardCallback,
     ) -> *mut Native;
+    fn rdp_manager_clipboard_progress(
+        native: *mut Native,
+        sent: *mut u64,
+        total: *mut u64,
+        started: *mut i32,
+        failed: *mut i32,
+    );
     fn rdp_manager_clipboard_set_text(native: *mut Native, text: *const c_char) -> c_int;
     fn rdp_manager_clipboard_set_files(
         native: *mut Native,
@@ -73,8 +80,6 @@ extern "C" {
     fn rdp_manager_clipboard_receive_files(native: *mut Native, callback: ClipboardCallback);
     fn rdp_manager_connect(native: *mut Native) -> c_int;
     fn rdp_manager_poll(native: *mut Native) -> c_int;
-    fn rdp_manager_clipboard_complete(native: *const Native) -> c_int;
-    fn rdp_manager_clipboard_bytes(native: *const Native) -> u64;
     fn rdp_manager_graphics_stats(native: *mut Native, output: *mut c_char, capacity: usize);
     fn rdp_manager_input(native: *mut Native, kind: u32, flags: u16, a: u16, b: u16) -> c_int;
     fn rdp_manager_cancel(native: *mut Native);
@@ -227,6 +232,20 @@ enum ClipboardOffer {
     Text(String),
     Files(Vec<clipboard_files::Entry>),
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClipboardProgress {
+    pub sent: u64,
+    pub total: u64,
+    pub started: bool,
+    pub failed: bool,
+}
+
+impl ClipboardProgress {
+    pub fn complete(self) -> bool {
+        self.total > 0 && self.sent == self.total
+    }
+}
+
 impl Control {
     fn wake_input(&self) {
         if let Ok(native) = self.native.lock() {
@@ -237,17 +256,25 @@ impl Control {
             }
         }
     }
-    pub fn clipboard_progress(&self) -> (u64, bool) {
-        let Ok(native) = self.native.lock() else {
-            return (0, false);
-        };
-        native.map_or((0, false), |native| unsafe {
-            let native = native as *const Native;
-            (
-                rdp_manager_clipboard_bytes(native),
-                rdp_manager_clipboard_complete(native) != 0,
-            )
-        })
+    pub fn clipboard_progress(&self) -> ClipboardProgress {
+        let mut progress = ClipboardProgress::default();
+        if let Ok(native) = self.native.lock() {
+            if let Some(native) = *native {
+                let (mut started, mut failed) = (0, 0);
+                unsafe {
+                    rdp_manager_clipboard_progress(
+                        native as *mut Native,
+                        &mut progress.sent,
+                        &mut progress.total,
+                        &mut started,
+                        &mut failed,
+                    );
+                }
+                progress.started = started != 0;
+                progress.failed = failed != 0;
+            }
+        }
+        progress
     }
 
     pub fn is_stopped(&self) -> bool {

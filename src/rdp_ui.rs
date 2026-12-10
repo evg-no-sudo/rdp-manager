@@ -22,6 +22,117 @@ fn message(label: &gtk::Label, text: &str, success: bool) {
     label.set_tooltip_text(Some(text));
     label.set_visible(true);
 }
+enum ConnectionIndicator {
+    Pending,
+    Connected,
+    Ended,
+    Failed,
+}
+
+fn indicate_connection(page: &adw::TabPage, state: ConnectionIndicator, detail: &str) {
+    let circle = match state {
+        ConnectionIndicator::Pending => {
+            r##"<circle cx="8" cy="8" r="4" fill="none" stroke="#b48120" stroke-width="2"/>"##
+        }
+        ConnectionIndicator::Connected => r##"<circle cx="8" cy="8" r="4.5" fill="#2f9e58"/>"##,
+        ConnectionIndicator::Ended => r##"<circle cx="8" cy="8" r="4" fill="#85858b"/>"##,
+        ConnectionIndicator::Failed => {
+            r##"<path fill="#d44545" d="M8 2 15 14H1Z"/><path stroke="white" stroke-width="1.5" d="M8 6v4m0 1v1"/>"##
+        }
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">{circle}</svg>"#
+    );
+    let icon = gtk::gio::BytesIcon::new(&glib::Bytes::from_owned(svg.into_bytes()));
+    page.set_icon(Some(&icon));
+    page.set_tooltip(&format!(
+        "{}\n{}",
+        glib::markup_escape_text(&page.title()),
+        glib::markup_escape_text(detail)
+    ));
+}
+
+fn find_tab(widget: &gtk::Widget, page: &adw::TabPage) -> Option<gtk::Widget> {
+    // TabBar owns the tab widgets. Check the property type so an older or
+    // different libadwaita can still show the progress in the page tooltip.
+    if widget.css_name() == "tab"
+        && widget
+            .find_property("page")
+            .is_some_and(|property| property.value_type() == adw::TabPage::static_type())
+        && widget.property::<Option<adw::TabPage>>("page").as_ref() == Some(page)
+    {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(tab) = find_tab(&widget, page) {
+            return Some(tab);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+#[derive(Default)]
+struct TabTransfer {
+    tab: glib::WeakRef<gtk::Widget>,
+    css: gtk::CssProvider,
+    appearance: Option<(u32, bool)>,
+}
+
+impl TabTransfer {
+    // A widget-local provider keeps the progress style scoped to this tab.
+    #[allow(deprecated)]
+    fn show(&mut self, page: &adw::TabPage, appearance: Option<(u32, bool)>, detail: &str) {
+        let tooltip = if detail.is_empty() {
+            glib::markup_escape_text(&page.title()).to_string()
+        } else {
+            format!(
+                "{}\n{}",
+                glib::markup_escape_text(&page.title()),
+                glib::markup_escape_text(detail)
+            )
+        };
+        if page.tooltip().as_deref() != Some(tooltip.as_str()) {
+            page.set_tooltip(&tooltip);
+        }
+        let tab = appearance.and_then(|_| {
+            let window = page.child().root()?.downcast::<gtk::Window>().ok()?;
+            find_tab(window.upcast_ref(), page)
+        });
+        if self.tab.upgrade() != tab {
+            if let Some(previous) = self.tab.upgrade() {
+                previous.style_context().remove_provider(&self.css);
+            }
+            if let Some(tab) = &tab {
+                tab.style_context()
+                    .add_provider(&self.css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            }
+            self.tab.set(tab.as_ref());
+        }
+        if appearance != self.appearance {
+            let failed = appearance.is_some_and(|(_, failed)| failed);
+            if failed != self.appearance.is_some_and(|(_, failed)| failed) {
+                let warning = failed.then(|| gtk::gio::ThemedIcon::new("dialog-warning-symbolic"));
+                page.set_indicator_icon(warning.as_ref());
+                page.set_indicator_tooltip(if failed { detail } else { "" });
+            }
+            match appearance {
+                Some((percent, failed)) => {
+                    let color = if failed { "@error_color" } else { "@success_color" };
+                    self.css.load_from_string(&format!(
+                        "tab {{ background-image: linear-gradient({color}, {color}); \
+                         background-size: {percent}% 2px; background-repeat: no-repeat; \
+                         background-position: left bottom; }}"
+                    ));
+                }
+                None => self.css.load_from_string(""),
+            }
+            self.appearance = appearance;
+        }
+    }
+}
+
 fn clipboard_has_text(clipboard: &gdk::Clipboard) -> bool {
     let formats = clipboard.formats();
     if [
@@ -271,7 +382,7 @@ async fn connect_saved(
             1 => (1280, 720),
             2 => (1600, 900),
             3 => (1920, 1080),
-            _ => rdp::desktop_size(tabs.width(), tabs.height() - 60, tabs.scale_factor())
+            _ => rdp::desktop_size(tabs.width(), tabs.height(), tabs.scale_factor())
                 .map(|(w, h)| (u32::from(w), u32::from(h)))
                 .unwrap_or((1280, 720)),
         };
@@ -445,15 +556,14 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     toolbar.set_margin_start(12);
     toolbar.set_margin_end(12);
     let status = gtk::Label::builder()
-        .label(tr!("Подключение…", "Connecting…"))
-        .hexpand(true)
+        .visible(false)
         .xalign(0.0)
-        .wrap(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(18)
         .build();
     toolbar.append(&status);
     let cad = gtk::Button::with_label("Ctrl+Alt+Del");
     cad.set_sensitive(false);
-    toolbar.append(&cad);
     let capture = gtk::ToggleButton::with_label(tr!("Захват клавиш", "Capture Keyboard"));
     capture.set_tooltip_text(Some(tr!("Системные сочетания — удалённому ПК. Правый Ctrl освобождает клавиатуру. В Wayland требуется поддержка композитора.", "Send system shortcuts to the remote desktop. Right Ctrl releases the keyboard. On Wayland this requires compositor support.")));
     capture.set_focus_on_click(false);
@@ -540,7 +650,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     ));
     let keyboard_mode = gtk::Label::new(Some(tr!("Раскладка: сервер", "Layout: Remote")));
     keyboard_mode.add_css_class("dim-label");
-    toolbar.append(&keyboard_mode);
+    let layout_label = keyboard_mode.clone();
     text_mode.connect_toggled(move |button| {
         keyboard_mode.set_label(if button.is_active() {
             tr!("Раскладка: локальная", "Layout: Local")
@@ -551,7 +661,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     text_mode.set_tooltip_text(Some(tr!("Передача текста по локальной раскладке. Для xrdp оставьте выключенным и переключайте раскладку на удалённом ПК.", "Send text based on the local layout. For xrdp, switch layouts on the remote desktop with this option off.")));
     let options = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text(tr!("Параметры ввода", "Input Options"))
+        .tooltip_text(tr!("Действия сеанса", "Session Actions"))
         .build();
     let popover = gtk::Popover::new();
     let options_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -559,6 +669,18 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     options_box.set_margin_bottom(12);
     options_box.set_margin_start(12);
     options_box.set_margin_end(12);
+    let move_tab = gtk::Button::with_label(tr!("В отдельное окно", "Move to New Window"));
+    move_tab.set_action_name(Some("win.move-tab"));
+    for button in [&cad, &move_tab] {
+        let menu = popover.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+        });
+        options_box.append(button);
+    }
+    options_box.append(&layout_label);
     options_box.append(&text_mode);
     popover.set_child(Some(&options_box));
     options.set_popover(Some(&popover));
@@ -578,6 +700,11 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     root.append(&picture);
     let page = tabs.append(&root);
     page.set_title(&profile.name);
+    indicate_connection(
+        &page,
+        ConnectionIndicator::Pending,
+        tr!("Подключение…", "Connecting…"),
+    );
     tabs.set_selected_page(&page);
     state.replace_session_page(&profile.uid, &page);
     let history = match state.store.history_start(&profile) {
@@ -600,6 +727,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
         Ok(session) => session,
         Err(error) => {
             message(&status, &error, false);
+            indicate_connection(&page, ConnectionIndicator::Failed, &error);
             disconnect.set_sensitive(false);
             if let Some(id) = history {
                 let _ = state.store.history_finish(id, &error, 0);
@@ -829,7 +957,10 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
         glib::ControlFlow::Continue
     });
     let last_clipboard_sample = Cell::new(std::time::Instant::now());
-    let clipboard_progress = Cell::new((0, false));
+    let mut tab_transfer = TabTransfer::default();
+    let mut clipboard_progress = rdp::ClipboardProgress::default();
+    let mut transfer_started = None;
+    let mut transfer_finished = None;
     glib::timeout_add_local(Duration::from_millis(16), move || {
         let (Some(root), Some(picture), Some(status), Some(disconnect), Some(cad), Some(capture)) = (
             weak_root.upgrade(),
@@ -845,23 +976,50 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
         if last_clipboard_sample.get().elapsed() >= Duration::from_millis(250) {
             last_clipboard_sample.set(std::time::Instant::now());
             let current = control.clipboard_progress();
-            let previous = clipboard_progress.replace(current);
-            let (bytes, complete) = current;
-            if current != previous && picture.is_sensitive() {
-                if complete {
-                    message(&status, tr!("Файлы переданы", "Files transferred"), true);
-                } else if bytes > 0 {
-                    message(
-                        &status,
-                        &tr_format!(
-                            "Файлы: отправлено {:.2} МиБ",
-                            "Files: {:.2} MiB sent",
-                            bytes as f64 / 1_048_576.0
-                        ),
-                        true,
-                    );
+            let previous = std::mem::replace(&mut clipboard_progress, current);
+            if let Some(page) = weak_page.upgrade() {
+                if !current.started || current.total == 0 || !picture.is_sensitive() {
+                    transfer_started = None;
+                    transfer_finished = None;
+                    if tab_transfer.appearance.is_some() {
+                        tab_transfer.show(&page, None, tr!("Подключено", "Connected"));
+                    }
                 } else {
-                    message(&status, tr!("Подключено", "Connected"), true);
+                    if !previous.started || current.sent < previous.sent {
+                        transfer_started = Some(std::time::Instant::now());
+                        transfer_finished = None;
+                    }
+                    if current.complete() {
+                        let finished = transfer_finished.get_or_insert_with(std::time::Instant::now);
+                        if finished.elapsed() < Duration::from_secs(2) {
+                            tab_transfer.show(
+                                &page,
+                                Some((100, false)),
+                                tr!("Файлы переданы", "Files transferred"),
+                            );
+                        } else if tab_transfer.appearance.is_some() {
+                            tab_transfer.show(&page, None, tr!("Подключено", "Connected"));
+                        }
+                    } else if current.failed {
+                        tab_transfer.show(
+                            &page,
+                            Some((100, true)),
+                            tr!("Ошибка передачи файлов", "File transfer failed"),
+                        );
+                    } else {
+                        let percent = (100.0 * current.sent as f64 / current.total as f64) as u32;
+                        let sent = current.sent as f64 / 1_048_576.0;
+                        let total = current.total as f64 / 1_048_576.0;
+                        let elapsed = transfer_started.map_or(0.25, |start| {
+                            start.elapsed().as_secs_f64().max(0.25)
+                        });
+                        let detail = tr_format!(
+                            "Передача файлов: {sent:.1} из {total:.1} МиБ · {:.1} МиБ/с",
+                            "File transfer: {sent:.1} of {total:.1} MiB · {:.1} MiB/s",
+                            sent / elapsed
+                        );
+                        tab_transfer.show(&page, Some((percent.clamp(1, 99), false)), &detail);
+                    }
                 }
             }
         }
@@ -873,17 +1031,28 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     cad.set_sensitive(false);
                     capture.set_active(false);
                     capture.set_sensitive(false);
-                    message(
-                        &status,
-                        &tr_format!(
-                            "Переподключение: {attempt}/{total}",
-                            "Reconnecting: {attempt}/{total}"
-                        ),
-                        false,
-                    );
+                    status.set_visible(false);
+                    if let Some(page) = weak_page.upgrade() {
+                        tab_transfer.show(&page, None, "");
+                        indicate_connection(
+                            &page,
+                            ConnectionIndicator::Pending,
+                            &tr_format!(
+                                "Переподключение: {attempt}/{total}",
+                                "Reconnecting: {attempt}/{total}"
+                            ),
+                        );
+                    }
                 }
                 Event::Connected => {
-                    message(&status, tr!("Подключено", "Connected"), true);
+                    status.set_visible(false);
+                    if let Some(page) = weak_page.upgrade() {
+                        indicate_connection(
+                            &page,
+                            ConnectionIndicator::Connected,
+                            tr!("Подключено", "Connected"),
+                        );
+                    }
                     picture.set_sensitive(true);
                     cad.set_sensitive(true);
                     picture.grab_focus();
@@ -1039,11 +1208,13 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     } else {
                         text
                     };
-                    message(
-                        &status,
-                        &text,
-                        cancelled || (code == 0 && text == tr!("Сеанс завершён", "Session ended")),
-                    );
+                    let ended_normally =
+                        cancelled || (code == 0 && text == tr!("Сеанс завершён", "Session ended"));
+                    if ended_normally {
+                        status.set_visible(false);
+                    } else {
+                        message(&status, &text, false);
+                    }
                     disconnect.set_sensitive(false);
                     cad.set_sensitive(false);
                     capture.set_active(false);
@@ -1053,6 +1224,16 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     picture.set_sensitive(false);
                     if let Some(page) = weak_page.upgrade() {
                         page.set_title(&tr_format!("{} — завершён", "{} — ended", profile.name));
+                        let interrupted = clipboard_progress.started
+                            && clipboard_progress.total > 0
+                            && !clipboard_progress.complete();
+                        tab_transfer.show(&page, interrupted.then_some((100, true)), &text);
+                        let indicator = if ended_normally {
+                            ConnectionIndicator::Ended
+                        } else {
+                            ConnectionIndicator::Failed
+                        };
+                        indicate_connection(&page, indicator, &text);
                     }
                     if let Some(id) = history {
                         let _ = state.store.history_finish(id, &text, code);

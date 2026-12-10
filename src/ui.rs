@@ -172,44 +172,29 @@ fn place_session_toolbar(
     tabs: &adw::TabView,
     bar: &adw::TabBar,
     owner: &RefCell<Option<gtk::glib::WeakRef<gtk::Box>>>,
-    fullscreen: bool,
 ) {
-    use gtk::pango::EllipsizeMode;
-
     let page = tabs
         .selected_page()
         .and_then(|page| page.child().downcast::<gtk::Box>().ok());
     let previous = owner.borrow().as_ref().and_then(|owner| owner.upgrade());
-    if fullscreen && previous.is_some() && previous == page {
+    if previous.is_some() && previous == page {
         return;
     }
     if let Some(toolbar) = bar.end_action_widget() {
         bar.set_end_action_widget(None::<&gtk::Widget>);
-        if let Some(status) = toolbar.first_child().and_downcast::<gtk::Label>() {
-            status.set_wrap(true);
-            status.set_ellipsize(EllipsizeMode::None);
-            status.set_max_width_chars(-1);
-        }
         if let Some(previous) = previous {
             previous.prepend(&toolbar);
         }
     }
     owner.replace(None);
-    if fullscreen {
-        if let Some(page) = page {
-            if let Some(toolbar) = page
-                .first_child()
-                .filter(|child| child.widget_name() == crate::rdp_ui::SESSION_TOOLBAR)
-            {
-                if let Some(status) = toolbar.first_child().and_downcast::<gtk::Label>() {
-                    status.set_wrap(false);
-                    status.set_max_width_chars(18);
-                    status.set_ellipsize(EllipsizeMode::End);
-                }
-                page.remove(&toolbar);
-                bar.set_end_action_widget(Some(&toolbar));
-                owner.replace(Some(page.downgrade()));
-            }
+    if let Some(page) = page {
+        if let Some(toolbar) = page
+            .first_child()
+            .filter(|child| child.widget_name() == crate::rdp_ui::SESSION_TOOLBAR)
+        {
+            page.remove(&toolbar);
+            bar.set_end_action_widget(Some(&toolbar));
+            owner.replace(Some(page.downgrade()));
         }
     }
 }
@@ -546,20 +531,29 @@ fn create_session_window(
         .build();
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let header = adw::HeaderBar::new();
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+    let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    header_row.set_hexpand(true);
+    header_row.append(&gtk::WindowControls::new(gtk::PackType::Start));
+    let header_end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    header_end.set_valign(gtk::Align::Center);
     let toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
         .tooltip_text(tr!("Показать профили", "Show profiles"))
         .active(true)
         .build();
-    let detach = gtk::Button::with_label(tr!("В отдельное окно", "Move to New Window"));
-    header.pack_start(&toggle);
-    header.pack_end(&detach);
+    let detach = gtk::gio::SimpleAction::new("move-tab", None);
+    toggle.set_valign(gtk::Align::Center);
+    header_row.append(&toggle);
+    window.add_action(&detach);
     if main_window {
-        crate::updates::check_on_startup(&header);
+        header_end.append(&crate::updates::check_on_startup());
     }
     let return_tab = origin.as_ref().map(|_| {
-        let button = gtk::Button::with_label(tr!("Вернуть вкладку", "Return Tab"));
-        header.pack_end(&button);
+        let button = gtk::Button::from_icon_name("go-previous-symbolic");
+        button.set_tooltip_text(Some(tr!("Вернуть вкладку", "Return Tab")));
+        header_end.append(&button);
         button
     });
     root.append(&header);
@@ -874,11 +868,28 @@ fn create_session_window(
         .push((window.downgrade(), tabs.downgrade()));
     tabs.set_hexpand(true);
     tabs.set_vexpand(true);
-    let bar = adw::TabBar::builder().view(&tabs).autohide(false).build();
+    let bar = adw::TabBar::builder()
+        .view(&tabs)
+        .autohide(false)
+        .expand_tabs(false)
+        .hexpand(true)
+        .build();
+    let title = gtk::Label::new(Some("Linux RDP Manager"));
+    title.add_css_class("title");
+    let title_stack = gtk::Stack::new();
+    let tab_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tab_slot.append(&bar);
+    title_stack.add_named(&title, Some("title"));
+    title_stack.add_named(&tab_slot, Some("tabs"));
+    title_stack.set_hhomogeneous(false);
+    title_stack.set_hexpand(true);
+    header_row.append(&title_stack);
+    header_row.append(&header_end);
+    header_row.append(&gtk::WindowControls::new(gtk::PackType::End));
+    header.set_title_widget(Some(&header_row));
     install_fullscreen_connections(&bar, &tabs, &window, &state);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_hexpand(true);
-    content.append(&bar);
     let empty = adw::StatusPage::builder()
         .icon_name("network-server-symbolic")
         .title(tr!("Нет открытых подключений", "No Open Connections"))
@@ -891,18 +902,30 @@ fn create_session_window(
     content.append(&tabs);
     content.append(&empty);
     let update_empty = {
-        let (bar, empty, detach) = (bar.downgrade(), empty.downgrade(), detach.downgrade());
+        let (bar, stack, empty, detach) = (
+            bar.downgrade(),
+            title_stack.downgrade(),
+            empty.downgrade(),
+            detach.downgrade(),
+        );
         move |tabs: &adw::TabView| {
             let has_pages = tabs.n_pages() > 0;
             tabs.set_visible(has_pages || tabs.is_transferring_page());
             if let Some(bar) = bar.upgrade() {
                 bar.set_visible(has_pages || tabs.is_transferring_page());
             }
+            if let Some(stack) = stack.upgrade() {
+                stack.set_visible_child_name(if has_pages || tabs.is_transferring_page() {
+                    "tabs"
+                } else {
+                    "title"
+                });
+            }
             if let Some(empty) = empty.upgrade() {
                 empty.set_visible(!has_pages);
             }
             if let Some(detach) = detach.upgrade() {
-                detach.set_sensitive(has_pages);
+                detach.set_enabled(has_pages);
             }
         }
     };
@@ -917,12 +940,7 @@ fn create_session_window(
         let owner = toolbar_owner.clone();
         move |tabs: &adw::TabView| {
             if let Some(bar) = bar.upgrade() {
-                let fullscreen = tabs
-                    .root()
-                    .and_downcast::<gtk::Window>()
-                    .is_some_and(|window| window.is_fullscreen());
-                bar.set_expand_tabs(!fullscreen);
-                place_session_toolbar(tabs, &bar, &owner, fullscreen);
+                place_session_toolbar(tabs, &bar, &owner);
             }
         }
     };
@@ -951,14 +969,126 @@ fn create_session_window(
             }
         });
     });
-    let tabs_for_fullscreen = tabs.downgrade();
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&root));
+    let fullscreen_panel = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(150)
+        .valign(gtk::Align::Start)
+        .halign(gtk::Align::Fill)
+        .build();
+    let pin = gtk::ToggleButton::builder()
+        .icon_name("view-pin-symbolic")
+        .tooltip_text(tr!("Открепить панель", "Unpin Toolbar"))
+        .active(true)
+        .focus_on_click(false)
+        .build();
+    let move_panel = {
+        let (root, overlay, panel) = (
+            root.downgrade(),
+            overlay.downgrade(),
+            fullscreen_panel.downgrade(),
+        );
+        move |pinned| {
+            let (Some(root), Some(overlay), Some(panel)) =
+                (root.upgrade(), overlay.upgrade(), panel.upgrade())
+            else {
+                return;
+            };
+            if pinned {
+                overlay.remove_overlay(&panel);
+                root.prepend(&panel);
+            } else {
+                root.remove(&panel);
+                overlay.add_overlay(&panel);
+            }
+            panel.set_reveal_child(pinned);
+        }
+    };
+    pin.connect_toggled(move |pin| {
+        let pinned = pin.is_active();
+        pin.set_tooltip_text(Some(if pinned {
+            tr!("Открепить панель", "Unpin Toolbar")
+        } else {
+            tr!("Закрепить панель", "Pin Toolbar")
+        }));
+        move_panel(pinned);
+    });
+    let motion = gtk::EventControllerLegacy::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (weak_window, weak_pin, weak_bar, weak_panel) = (
+        window.downgrade(),
+        pin.downgrade(),
+        bar.downgrade(),
+        fullscreen_panel.downgrade(),
+    );
+    motion.connect_event(move |_, event| {
+        use gtk::gdk::EventType::{EnterNotify, MotionNotify};
+        use gtk::glib::Propagation::Proceed;
+
+        if !matches!(event.event_type(), MotionNotify | EnterNotify) {
+            return Proceed;
+        }
+        let (Some(window), Some(pin), Some(bar), Some(panel)) = (
+            weak_window.upgrade(),
+            weak_pin.upgrade(),
+            weak_bar.upgrade(),
+            weak_panel.upgrade(),
+        ) else {
+            return Proceed;
+        };
+        if !window.is_fullscreen() || pin.is_active() {
+            return Proceed;
+        }
+        if let (Some(surface), Some((x, y))) = (event.surface(), event.position()) {
+            if Some(&surface) == window.surface().as_ref() {
+                if y <= 8.0 && (x - f64::from(surface.width()) / 2.0).abs() <= 60.0 {
+                    panel.set_reveal_child(true);
+                } else if y > f64::from(bar.height()) + 8.0 {
+                    panel.set_reveal_child(false);
+                }
+            }
+        }
+        Proceed
+    });
+    window.add_controller(motion);
+    let fullscreen_bar = bar.downgrade();
+    let fullscreen_root = root.downgrade();
+    let fullscreen_overlay = overlay.downgrade();
+    let fullscreen_slot = tab_slot.downgrade();
     let fullscreen_header = header.downgrade();
     let fullscreen_sidebar = sidebar.downgrade();
     let sidebar_toggle = toggle.downgrade();
     window.connect_fullscreened_notify(move |window| {
         let fullscreen = window.is_fullscreen();
-        if let Some(tabs) = tabs_for_fullscreen.upgrade() {
-            sync_toolbar(&tabs);
+        if let (Some(bar), Some(root), Some(slot), Some(overlay)) = (
+            fullscreen_bar.upgrade(),
+            fullscreen_root.upgrade(),
+            fullscreen_slot.upgrade(),
+            fullscreen_overlay.upgrade(),
+        ) {
+            if fullscreen {
+                slot.remove(&bar);
+                bar.add_css_class("background");
+                bar.set_start_action_widget(Some(&pin));
+                fullscreen_panel.set_child(Some(&bar));
+                if pin.is_active() {
+                    root.prepend(&fullscreen_panel);
+                } else {
+                    overlay.add_overlay(&fullscreen_panel);
+                }
+                fullscreen_panel.set_reveal_child(pin.is_active());
+            } else {
+                if pin.is_active() {
+                    root.remove(&fullscreen_panel);
+                } else {
+                    overlay.remove_overlay(&fullscreen_panel);
+                }
+                fullscreen_panel.set_child(None::<&gtk::Widget>);
+                bar.set_start_action_widget(None::<&gtk::Widget>);
+                bar.remove_css_class("background");
+                slot.append(&bar);
+            }
         }
         if let Some(header) = fullscreen_header.upgrade() {
             header.set_visible(!fullscreen);
@@ -969,12 +1099,17 @@ fn create_session_window(
             sidebar.set_visible(!fullscreen && toggle.is_active());
         }
     });
-    window.set_content(Some(&root));
+    window.set_content(Some(&overlay));
     let weak_app = app.downgrade();
     let weak_tabs = tabs.downgrade();
-    detach.connect_clicked(move |_| {
+    detach.connect_activate(move |_, _| {
         if let (Some(app), Some(tabs)) = (weak_app.upgrade(), weak_tabs.upgrade()) {
             if let Some(page) = tabs.selected_page() {
+                if tabs.n_pages() == 1 {
+                    if let Some(window) = tabs.root().and_downcast::<gtk::Window>() {
+                        window.unfullscreen();
+                    }
+                }
                 let (window, target) =
                     create_session_window(&app, state.clone(), Some(tabs.downgrade()));
                 tabs.transfer_page(&page, &target, 0);

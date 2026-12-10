@@ -71,6 +71,10 @@ int main(int argc,char** argv){
     RdpClipboardFile files[]={ {"/tmp","folder",0,1},{name,"folder\\file.txt",3,0} };
     probe.file_mode=1;
     assert(rdp_manager_clipboard_set_files(avc444,files,2)&&probe.formats==1);
+    uint64_t sent, total;
+    int started, failed;
+    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed);
+    assert(sent == 0 && total == 3 && !started && !failed);
     CLIPRDR_FORMAT_DATA_REQUEST file_list={.requestedFormatId=0xC001};
     assert(clipboard_server_request(&clip,&file_list)==CHANNEL_RC_OK);
     CLIPRDR_FILE_CONTENTS_REQUEST file_size={.streamId=7,.listIndex=1,.dwFlags=FILECONTENTS_SIZE};
@@ -83,6 +87,8 @@ int main(int argc,char** argv){
     assert(!avc444->clipboard_reads[0].thread);
     assert(rdp_manager_clipboard_bytes(avc444) == 3);
     assert(rdp_manager_clipboard_complete(avc444));
+    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed);
+    assert(sent == 3 && total == 3 && started && !failed);
     ClipboardRead duplicate = { .file_index = 1, .offset = 1, .length = 2 };
     clipboard_record_range(avc444, &duplicate);
     assert(rdp_manager_clipboard_bytes(avc444) == 3);

@@ -22,6 +22,7 @@ int rdp_manager_connect(RdpBridge*);
 int rdp_manager_poll(RdpBridge*);
 int rdp_manager_clipboard_complete(const RdpBridge*);
 uint64_t rdp_manager_clipboard_bytes(const RdpBridge*);
+void rdp_manager_clipboard_progress(RdpBridge*, uint64_t*, uint64_t*, int*, int*);
 void rdp_manager_graphics_stats(RdpBridge*, char*, size_t);
 int rdp_manager_input(RdpBridge*, uint32_t kind, uint16_t flags, uint16_t a, uint16_t b);
 /* Thread-safe cancellation; wakes an active poll or aborts a pending connect. */

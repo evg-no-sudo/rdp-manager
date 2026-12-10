@@ -77,6 +77,7 @@ struct RdpBridge {
     ClipboardRange** clipboard_ranges;
     size_t clipboard_range_count;
     UINT64 clipboard_total, clipboard_covered;
+    BOOL clipboard_started, clipboard_failed;
     UINT32 clipboard_file_count;
     CRITICAL_SECTION clipboard_lock;
     atomic_int cancelled;
@@ -494,10 +495,17 @@ static BOOL clipboard_flush_reads(RdpBridge* bridge) {
                 .cbRequested = read.success ? read.length : 0,
                 .requestedData = read.success ? read.data : NULL,
             };
-            if (bridge->clipboard->ClientFileContentsResponse(bridge->clipboard, &response) != CHANNEL_RC_OK)
-                ok = FALSE;
-            else if (read.success && read.generation == bridge->clipboard_generation)
-                clipboard_record_range(bridge, &read);
+            const BOOL sent = bridge->clipboard->ClientFileContentsResponse(bridge->clipboard,
+                                                                          &response) == CHANNEL_RC_OK;
+            if (!sent) ok = FALSE;
+            EnterCriticalSection(&bridge->clipboard_lock);
+            if (read.generation == bridge->clipboard_generation) {
+                if (sent && read.success)
+                    clipboard_record_range(bridge, &read);
+                else
+                    bridge->clipboard_failed = TRUE;
+            }
+            LeaveCriticalSection(&bridge->clipboard_lock);
         }
         clipboard_release_read(&read);
     }
@@ -523,7 +531,9 @@ static UINT clipboard_file_request(CliprdrClientContext* context, const CLIPRDR_
             if (offset <= file->size && offset <= INT64_MAX) {
                 UINT32 length = request->cbRequested;
                 if (length > file->size - offset) length = (UINT32)(file->size - offset);
+                bridge->clipboard_started = TRUE;
                 queued = clipboard_start_read(bridge, file, request->streamId, request->listIndex, offset, length);
+                if (!queued) bridge->clipboard_failed = TRUE;
             }
         }
     }
@@ -548,6 +558,7 @@ static void clipboard_clear_files(RdpBridge* bridge) {
         bridge->clipboard_ranges = NULL;
     }
     bridge->clipboard_total = bridge->clipboard_covered = 0;
+    bridge->clipboard_started = bridge->clipboard_failed = FALSE;
     bridge->clipboard_range_count = 0;
     atomic_store(&bridge->clipboard_complete, FALSE);
     free(bridge->clipboard_files);
@@ -1183,4 +1194,14 @@ uint64_t rdp_manager_clipboard_bytes(const RdpBridge* bridge) {
 
 int rdp_manager_clipboard_complete(const RdpBridge* bridge) {
     return atomic_load(&bridge->clipboard_complete);
+}
+
+void rdp_manager_clipboard_progress(RdpBridge* bridge, uint64_t* sent, uint64_t* total,
+                                    int* started, int* failed) {
+    EnterCriticalSection(&bridge->clipboard_lock);
+    *sent = bridge->clipboard_covered;
+    *total = bridge->clipboard_total;
+    *started = bridge->clipboard_started;
+    *failed = bridge->clipboard_failed;
+    LeaveCriticalSection(&bridge->clipboard_lock);
 }
