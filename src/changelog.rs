@@ -27,6 +27,13 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        (
+            "0.1.0-59",
+            tr!(
+                "Вкладки и управление сеансом теперь в одной строке. Полноэкранную панель можно открепить и вызвать курсором у верхнего края по центру. Вкладки показывают состояние подключения и ход отправки файлов.",
+                "Tabs and session controls now share one row. Unpin the fullscreen toolbar and move the pointer to the top center to reveal it. Tabs show connection status and outgoing file progress."
+            ),
+        ),
         ("0.1.0-58", tr!("В профиль добавлены переключатели звука и микрофона. Звук включён по умолчанию, микрофон выключен.", "Profiles now have audio playback and microphone switches. Playback defaults to on and microphone defaults to off.")),
         ("0.1.0-57", tr!("Для RD Gateway можно использовать данные рабочего стола или отдельный логин и пароль.", "RD Gateway supports desktop credentials or a separate username and password.")),
         ("0.1.0-56", tr!("В профиль добавлены адрес и порт RD Gateway.", "Connection profiles can now specify an RD Gateway address and port.")),

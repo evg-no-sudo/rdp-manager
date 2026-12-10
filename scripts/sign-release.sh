@@ -23,6 +23,10 @@ debian12="rdp-manager_${version}_debian12_amd64.deb"
 if [ -f "$debian12" ]; then
     sha256sum -- "$debian12" >> "$temp/SHA256SUMS"
 fi
+appimage="rdp-manager_${version}_x86_64.AppImage"
+if [ -f "$appimage" ]; then
+    sha256sum -- "$appimage" >> "$temp/SHA256SUMS"
+fi
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$temp/SHA256SUMS" -out "$temp/SHA256SUMS.sig"
 openssl pkeyutl -verify -pubin -rawin -inkey "$repository/data/release-signing-public.pem" \
     -in "$temp/SHA256SUMS" -sigfile "$temp/SHA256SUMS.sig"
