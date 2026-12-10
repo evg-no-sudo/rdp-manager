@@ -29,30 +29,30 @@
 
 ## Установка
 
-Скачайте DEB для своей системы из [0.1.0-59 Beta](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-59-beta). Все пакеты собраны для amd64. В пакет для Debian 12 включены совместимые GLib, GTK и libadwaita. К релизу приложены подписанные контрольные суммы.
+Скачайте DEB для своей системы из [0.1.0-60 Beta](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-60-beta). Все пакеты собраны для amd64. В пакет для Debian 12 включены совместимые GLib, GTK и libadwaita. К релизу приложены подписанные контрольные суммы.
 
 | Система | Пакет |
 | --- | --- |
-| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_0.1.0-59_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_0.1.0-59_ubuntu26.04_amd64.deb` |
-| Debian 12 | `rdp-manager_0.1.0-59_debian12_amd64.deb` |
-| Debian 13 | `rdp-manager_0.1.0-59_debian13_amd64.deb` |
+| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_0.1.0-60_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_0.1.0-60_ubuntu26.04_amd64.deb` |
+| Debian 12 | `rdp-manager_0.1.0-60_debian12_amd64.deb` |
+| Debian 13 | `rdp-manager_0.1.0-60_debian13_amd64.deb` |
 
 Для Mint 22.3 или Ubuntu 24.04 выполните из папки загрузки
 
 ```sh
-sudo apt install ./rdp-manager_0.1.0-59_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_0.1.0-60_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
 ### AppImage (x86-64)
 
-Скачайте AppImage и файл SHA-256 со [страницы релиза](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-59-beta). Запустите из папки загрузки:
+Скачайте AppImage и файл SHA-256 со [страницы релиза](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-60-beta). Запустите из папки загрузки:
 
 ```sh
-sha256sum -c rdp-manager_0.1.0-59_x86_64.AppImage.sha256
-chmod +x rdp-manager_0.1.0-59_x86_64.AppImage
-./rdp-manager_0.1.0-59_x86_64.AppImage
+sha256sum -c rdp-manager_0.1.0-60_x86_64.AppImage.sha256
+chmod +x rdp-manager_0.1.0-60_x86_64.AppImage
+./rdp-manager_0.1.0-60_x86_64.AppImage
 ```
 
 [Совместимость, проверенные сценарии и сборка](docs/APPIMAGE.md).

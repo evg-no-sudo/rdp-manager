@@ -726,7 +726,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     let (control, events) = match rdp::start(config) {
         Ok(session) => session,
         Err(error) => {
-            message(&status, &error, false);
+            status.set_visible(false);
             indicate_connection(&page, ConnectionIndicator::Failed, &error);
             disconnect.set_sensitive(false);
             if let Some(id) = history {
@@ -1210,11 +1210,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     };
                     let ended_normally =
                         cancelled || (code == 0 && text == tr!("Сеанс завершён", "Session ended"));
-                    if ended_normally {
-                        status.set_visible(false);
-                    } else {
-                        message(&status, &text, false);
-                    }
+                    status.set_visible(false);
                     disconnect.set_sensitive(false);
                     cad.set_sensitive(false);
                     capture.set_active(false);

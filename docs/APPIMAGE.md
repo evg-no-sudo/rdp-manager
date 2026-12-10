@@ -27,7 +27,7 @@
 ```sh
 chmod +x .deps/appimage/appimagetool-x86_64.AppImage
 sh scripts/build-appimage.sh \
-  target/dist/rdp-manager_0.1.0-59_debian12_amd64.deb \
+  target/dist/rdp-manager_0.1.0-60_debian12_amd64.deb \
   .deps/appimage/appimagetool-x86_64.AppImage \
   .deps/appimage/runtime-x86_64
 ```
@@ -39,9 +39,9 @@ sh scripts/build-appimage.sh \
 Из папки с образом выполните:
 
 ```sh
-sha256sum -c rdp-manager_0.1.0-59_x86_64.AppImage.sha256
-chmod +x rdp-manager_0.1.0-59_x86_64.AppImage
-./rdp-manager_0.1.0-59_x86_64.AppImage
+sha256sum -c rdp-manager_0.1.0-60_x86_64.AppImage.sha256
+chmod +x rdp-manager_0.1.0-60_x86_64.AppImage
+./rdp-manager_0.1.0-60_x86_64.AppImage
 ```
 
 Если FUSE недоступен для монтирования образа, добавьте `--appimage-extract-and-run`. Это обход для запуска приложения. Для получения файлов через RDP-буфер по-прежнему нужен доступ к FUSE. Пароли требуют Secret Service в пользовательском сеансе. Для теста с отдельными профилями задайте временные `XDG_DATA_HOME` и `XDG_CONFIG_HOME`.

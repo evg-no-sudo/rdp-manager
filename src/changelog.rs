@@ -28,6 +28,13 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
+            "0.1.0-60",
+            tr!(
+                "Убрали дублирующую надпись об ошибке из верхней панели. Наведите курсор на вкладку с красным индикатором, чтобы увидеть причину и код ошибки.",
+                "Removed the duplicate error text from the toolbar. Hover over the tab with the red indicator to see the reason and error code."
+            ),
+        ),
+        (
             "0.1.0-59",
             tr!(
                 "Вкладки и управление сеансом теперь в одной строке. Полноэкранную панель можно открепить и вызвать курсором у верхнего края по центру. Вкладки показывают состояние подключения и ход отправки файлов.",
