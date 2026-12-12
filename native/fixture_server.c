@@ -8,6 +8,8 @@
 #include <freerdp/channels/channels.h>
 #include <freerdp/server/rdpgfx.h>
 #include <freerdp/server/disp.h>
+#include <freerdp/server/cliprdr.h>
+#include <winpr/string.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
 #include <winpr/synch.h>
@@ -23,6 +25,7 @@
 typedef struct {FILE* log;BOOL activated;BOOL painted;UINT64 end_at;BOOL gfx_ready;RdpgfxServerContext* gfx;DispServerContext* disp;} Fixture;
 static BOOL active(freerdp_peer* peer){
     Fixture* f=peer->ContextExtra;f->activated=TRUE;
+    fprintf(f->log,"INITIAL_SCALE:%u\n",freerdp_settings_get_uint32(peer->context->settings,FreeRDP_DesktopScaleFactor));
     fprintf(f->log,"LAYOUT:%u\n",freerdp_settings_get_uint32(peer->context->settings,FreeRDP_KeyboardLayout));fflush(f->log);
     return TRUE;
 }
@@ -41,7 +44,7 @@ static BOOL paint(freerdp_peer* peer){
 static UINT monitor_layout(DispServerContext* context,const DISPLAY_CONTROL_MONITOR_LAYOUT_PDU* pdu){
     Fixture* f=context->custom;
     if(pdu->NumMonitors!=1)return ERROR_INVALID_DATA;
-    fprintf(f->log,"DISP:%u:%u\n",pdu->Monitors[0].Width,pdu->Monitors[0].Height);fflush(f->log);
+    fprintf(f->log,"DISP:%u:%u:%u\n",pdu->Monitors[0].Width,pdu->Monitors[0].Height,pdu->Monitors[0].DesktopScaleFactor);fflush(f->log);
     return CHANNEL_RC_OK;
 }
 static UINT gfx_caps(RdpgfxServerContext* gfx,const RDPGFX_CAPS_ADVERTISE_PDU* caps){
@@ -69,6 +72,54 @@ static BOOL gfx_paint(Fixture* fixture){
     fprintf(fixture->log,"GFX_BEGIN\n");fflush(fixture->log);
     fixture->end_at=GetTickCount64()+200;return TRUE;
 }
+static UINT request_client_text(CliprdrServerContext* clip, const CLIPRDR_FORMAT_LIST* list)
+{
+    CLIPRDR_FORMAT_LIST_RESPONSE ack = { .common.msgFlags = CB_RESPONSE_OK };
+    UINT rc = clip->ServerFormatListResponse(clip, &ack);
+    if (rc) return rc;
+    for (UINT32 i = 0; i < list->numFormats; i++) {
+        if (list->formats[i].formatId == CF_UNICODETEXT) {
+            CLIPRDR_FORMAT_DATA_REQUEST request = { .requestedFormatId = CF_UNICODETEXT };
+            return clip->ServerFormatDataRequest(clip, &request);
+        }
+    }
+    return CHANNEL_RC_OK;
+}
+
+static UINT receive_client_text(CliprdrServerContext* clip, const CLIPRDR_FORMAT_DATA_RESPONSE* response)
+{
+    size_t chars = 0;
+    WCHAR* expected = ConvertUtf8ToWCharAlloc("Клиент → сервер\nСтрока 2 🙂", &chars);
+    const size_t size = (chars + 1) * sizeof(WCHAR);
+    const BOOL match = expected && response->common.msgFlags == CB_RESPONSE_OK &&
+        response->common.dataLen == size &&
+        memcmp(expected, response->requestedFormatData, size) == 0;
+    free(expected);
+    if (!match) return ERROR_INVALID_DATA;
+
+    Fixture* fixture = clip->custom;
+    fputs("CLIPBOARD_CLIENT_TO_SERVER_OK\n", fixture->log);
+    fflush(fixture->log);
+    CLIPRDR_FORMAT format = { .formatId = CF_UNICODETEXT };
+    CLIPRDR_FORMAT_LIST list = { .numFormats = 1, .formats = &format };
+    return clip->ServerFormatList(clip, &list);
+}
+
+static UINT send_server_text(CliprdrServerContext* clip, const CLIPRDR_FORMAT_DATA_REQUEST* request)
+{
+    if (request->requestedFormatId != CF_UNICODETEXT) return ERROR_INVALID_DATA;
+    size_t chars = 0;
+    WCHAR* text = ConvertUtf8ToWCharAlloc("Сервер → клиент\nДругая строка 🚀", &chars);
+    if (!text) return ERROR_NOT_ENOUGH_MEMORY;
+    CLIPRDR_FORMAT_DATA_RESPONSE response = {
+        .common = { .msgFlags = CB_RESPONSE_OK, .dataLen = (UINT32)((chars + 1) * sizeof(WCHAR)) },
+        .requestedFormatData = (const BYTE*)text
+    };
+    UINT rc = clip->ServerFormatDataResponse(clip, &response);
+    free(text);
+    return rc;
+}
+
 int main(int argc,char** argv){
     if(argc!=8)return 2;
     if(!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT | WINPR_SSL_INIT_ENABLE_LOCKING))return 2;
@@ -83,13 +134,14 @@ int main(int argc,char** argv){
     struct sockaddr_in address={0};address.sin_family=AF_INET;address.sin_port=htons((uint16_t)port);address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(bind(listener,(struct sockaddr*)&address,sizeof(address))<0||listen(listener,8)<0)return 5;
     FILE* ready=fopen(argv[5],"w");if(!ready)return 6;fputs("ready",ready);fclose(ready);
-    for(int attempt=0;attempt<11;attempt++){
+    const BOOL clipboard_test = getenv("RDP_MANAGER_TEST_CLIPBOARD") != NULL;
+    for(int attempt=0;attempt<(clipboard_test?1:11);attempt++){
         int fd=accept(listener,NULL,NULL);if(fd<0)break;
         Fixture fixture={.log=log};freerdp_peer* peer=freerdp_peer_new(fd);if(!peer){close(fd);break;}
         peer->ContextExtra=&fixture;peer->ContextSize=sizeof(rdpContext);
         if(!freerdp_peer_context_new(peer)){freerdp_peer_free(peer);continue;}
-        HANDLE vcm=attempt==8?WTSOpenServerA((LPSTR)peer->context):NULL;
-        if(attempt==8&&(!vcm||vcm==INVALID_HANDLE_VALUE))return 7;
+        HANDLE vcm=(attempt==8||clipboard_test)?WTSOpenServerA((LPSTR)peer->context):NULL;
+        if((attempt==8||clipboard_test)&&(!vcm||vcm==INVALID_HANDLE_VALUE))return 7;
         rdpSettings* settings=peer->context->settings;
         if(attempt==8&&!freerdp_settings_set_bool(settings,FreeRDP_SupportGraphicsPipeline,TRUE))return 7;
         rdpPrivateKey* key=freerdp_key_new_from_file(argv[attempt>=6?7:3]);rdpCertificate* cert=freerdp_certificate_new_from_file(argv[attempt>=6?6:2]);
@@ -105,6 +157,7 @@ int main(int argc,char** argv){
         peer->context->input->MouseEvent=mouse;peer->context->input->KeyboardEvent=keyboard;peer->context->input->UnicodeKeyboardEvent=unicode_key;
         if(ok)ok=peer->Initialize(peer);
         UINT64 deadline=GetTickCount64()+20000;int previous_state=-1;
+        CliprdrServerContext* clip = NULL;
         while(ok&&GetTickCount64()<deadline){
             HANDLE handles[64]={0};DWORD count=peer->GetEventHandles(peer,handles,60);if(!count)break;
             if(vcm)handles[count++]=WTSVirtualChannelManagerGetEventHandle(vcm);
@@ -112,7 +165,19 @@ int main(int argc,char** argv){
             if(gfx_event)handles[count++]=gfx_event;
             DWORD status=WaitForMultipleObjects(count,handles,FALSE,50);if(status==WAIT_FAILED)break;
             if(status!=WAIT_TIMEOUT&&!peer->CheckFileDescriptor(peer))break;
-            if(vcm){
+            if (clipboard_test && fixture.activated && !clip) {
+                clip = cliprdr_server_context_new(vcm);
+                if (!clip) break;
+                clip->rdpcontext = peer->context;
+                clip->custom = &fixture;
+                clip->useLongFormatNames = TRUE;
+                clip->ClientFormatList = request_client_text;
+                clip->ClientFormatDataResponse = receive_client_text;
+                clip->ClientFormatDataRequest = send_server_text;
+                if (clip->Start(clip) != CHANNEL_RC_OK) break;
+            }
+            if (clipboard_test && !WTSVirtualChannelManagerCheckFileDescriptor(vcm)) break;
+            if(vcm&&!clipboard_test){
                 /* Opening before activation permanently misses the unjoined drdynvc. */
                 if(!WTSVirtualChannelManagerCheckFileDescriptorEx(vcm,fixture.activated)){fprintf(stderr,"GFX vcm check failed\n");break;}
                 int state=WTSVirtualChannelManagerGetDrdynvcState(vcm)+(fixture.activated?100:0);
@@ -121,7 +186,7 @@ int main(int argc,char** argv){
                     fprintf(stderr,"GFX opening\n");
                     fixture.disp=disp_server_context_new(vcm);if(!fixture.disp)break;
                     fixture.disp->rdpcontext=peer->context;fixture.disp->custom=&fixture;
-                    fixture.disp->MaxNumMonitors=1;fixture.disp->MaxMonitorAreaFactorA=4096;fixture.disp->MaxMonitorAreaFactorB=4096;
+                    fixture.disp->MaxNumMonitors=2;fixture.disp->MaxMonitorAreaFactorA=1024;fixture.disp->MaxMonitorAreaFactorB=1024;
                     fixture.disp->DispMonitorLayout=monitor_layout;
                     if(fixture.disp->Open(fixture.disp)||fixture.disp->DisplayControlCaps(fixture.disp))break;
                     fixture.gfx=rdpgfx_server_context_new(vcm);if(!fixture.gfx)break;
@@ -152,6 +217,7 @@ int main(int argc,char** argv){
                 if(attempt==9){shutdown(fd,SHUT_RDWR);break;}
             }
         }
+        if (clip) cliprdr_server_context_free(clip);
         if(fixture.disp){fixture.disp->Close(fixture.disp);disp_server_context_free(fixture.disp);}
         if(fixture.gfx){fixture.gfx->Close(fixture.gfx);rdpgfx_server_context_free(fixture.gfx);}
         if(vcm)WTSCloseServer(vcm);

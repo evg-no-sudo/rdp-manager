@@ -568,6 +568,12 @@ fn edit_draft(
         .active(options.microphone)
         .build();
     advanced.add_row(&microphone);
+    let legacy_rdp = adw::SwitchRow::builder()
+        .title(tr!("Совместимость со старыми RDP-серверами", "Legacy RDP compatibility"))
+        .subtitle(tr!("Без TLS, NLA и проверки личности сервера. Включайте только в доверенной сети для старых систем, например Windows Server 2003.", "Disables TLS, NLA and server identity verification. Use only on trusted networks for older systems such as Windows Server 2003."))
+        .active(options.legacy_rdp && clone_source.is_none())
+        .build();
+    advanced.add_row(&legacy_rdp);
     let gateway_host = adw::EntryRow::builder()
         .title(tr!("Шлюз RD Gateway (DNS или IP)", "RD Gateway (DNS name or IP)"))
         .text(&options.gateway_host)
@@ -725,7 +731,7 @@ fn edit_draft(
                 username: username.text().trim().into(),
                 domain: domain.text().trim().into(),
             }, &SessionOptions { keyboard_layout:if keyboard_layout.selected()==0 {0x419}else{0x409},
-                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), audio_playback:audio_playback.is_active(), microphone:microphone.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
+                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), audio_playback:audio_playback.is_active(), microphone:microphone.is_active(), legacy_rdp:legacy_rdp.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
                 .map(|id| (id, identity))
         })();
         let (id, gateway_identity) = match result {

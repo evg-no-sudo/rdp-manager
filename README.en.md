@@ -12,6 +12,7 @@ RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to 
 - **Sessions.** Tabs and separate windows, moving tabs back without reconnecting, and a compact fullscreen bar with tabs and a right-click connection list. Reopening a profile replaces its previous tab. The client attempts to reconnect in the same tab after a network interruption.
 - **Display and input.** Automatic resolution when supported by the server, graphics quality presets, and H.264 hardware decoding with a compatible GPU and driver. Keyboard capture can be toggled with the mouse. Right **Ctrl** releases capture and **Ctrl+Shift+F11** toggles fullscreen. [H.264 diagnostics](docs/H264.md)
 - **Gateway and security.** RD Gateway host and HTTPS port per profile. Use the desktop credentials or a separate gateway login and password. Passwords are stored in the local Secret Service. If a certificate changes, the client displays both fingerprints and lets you explicitly accept and remember the replacement.
+- **Legacy servers.** For Windows Server 2003, enable **Advanced Settings → Legacy RDP compatibility** in the connection profile. This disables TLS and NLA for that connection. Use only on trusted networks.
 - **Clipboard and files.** Bidirectional text, files and folders, streaming transfers between RDP sessions, a transfer counter and optional shared-folder redirection. Receiving clipboard files on Linux requires FUSE.
 - **Audio and devices.** Independent playback and microphone switches per profile. Playback defaults to on and microphone forwarding to off. The server must allow audio recording redirection. Optional PC/SC smart card and token forwarding and local CUPS printer redirection.
 - **Profile exchange.** Manual encrypted transfer of selected profiles and groups through a folder, WebDAV/Nextcloud or SFTP. SFTP supports SSH keys and passwords. Passwords remain local. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
@@ -33,30 +34,30 @@ RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to 
 
 ## Installation
 
-Download the DEB for your system from [0.1.0-60 Beta](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-60-beta). All packages are amd64. Debian 12 bundles compatible GLib, GTK and libadwaita. The release includes signed checksums.
+Download the DEB for your system from [0.1.0-61 Beta](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-61-beta). All packages are amd64. Debian 12 bundles compatible GLib, GTK and libadwaita. The release includes signed checksums.
 
 | System | Package |
 | --- | --- |
-| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_0.1.0-60_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_0.1.0-60_ubuntu26.04_amd64.deb` |
-| Debian 12 | `rdp-manager_0.1.0-60_debian12_amd64.deb` |
-| Debian 13 | `rdp-manager_0.1.0-60_debian13_amd64.deb` |
+| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_0.1.0-61_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_0.1.0-61_ubuntu26.04_amd64.deb` |
+| Debian 12 | `rdp-manager_0.1.0-61_debian12_amd64.deb` |
+| Debian 13 | `rdp-manager_0.1.0-61_debian13_amd64.deb` |
 
 For Mint 22.3 or Ubuntu 24.04, run from the download directory
 
 ```sh
-sudo apt install ./rdp-manager_0.1.0-60_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_0.1.0-61_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
 ### AppImage (x86-64)
 
-Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-60-beta). Run from the download directory:
+Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-61-beta). Run from the download directory:
 
 ```sh
-sha256sum -c rdp-manager_0.1.0-60_x86_64.AppImage.sha256
-chmod +x rdp-manager_0.1.0-60_x86_64.AppImage
-./rdp-manager_0.1.0-60_x86_64.AppImage
+sha256sum -c rdp-manager_0.1.0-61_x86_64.AppImage.sha256
+chmod +x rdp-manager_0.1.0-61_x86_64.AppImage
+./rdp-manager_0.1.0-61_x86_64.AppImage
 ```
 
 Bidirectional RDP file clipboard transfers were verified with Debian 12 xrdp and the AppImage running on CachyOS under X11 and Wayland. If FUSE mounting is unavailable, use `--appimage-extract-and-run` to start the application. Incoming RDP file clipboard transfers still require FUSE. See the [compatibility and build guide](docs/APPIMAGE.md) (Russian).

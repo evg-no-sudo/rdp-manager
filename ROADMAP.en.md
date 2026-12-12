@@ -13,7 +13,9 @@
 
 - **DEB.** Keep separate amd64 builds for Ubuntu 24.04 / Mint 22.3, Ubuntu 26.04, Debian 12 and Debian 13. Automate builds, signing, and upgrade checks from the preceding version. The Debian 12 package bundles compatible graphical libraries.
 - **Desktop environments.** Test Cinnamon, GNOME and KDE Plasma on X11 and Wayland where available. Cover HiDPI, keyboard capture, Secret Service, files and audio. Test microphones with servers that allow audio recording redirection.
-- **Next formats.** Start with AppImage and test updates. For Flatpak, validate clipboard files, password storage and smart-card access. Assess Arch and RHEL packages after testing portable formats.
+- **AppImage.** The 0.1.0-58 x86-64 beta is available. Bidirectional RDP file clipboard transfers were verified with Debian 12/xrdp, including from CachyOS under X11 and Wayland (nested Weston). Wayland checks on Debian 10/11, Arch and Red Hat UBI covered opening the application window. [Validation results](docs/APPIMAGE.md) (Russian)
+- **Next AppImage checks.** On clean systems, test the file clipboard with Windows RDS, Secret Service, audio and a physical PC/SC token. Test launch through FUSE and in extract-and-run mode. Verify that replacing the AppImage preserves profiles and test the in-app update flow with an installed image.
+- **Flatpak and native packages.** For Flatpak, validate clipboard files, password storage and smart-card access. Decide whether to ship native Arch and RHEL packages after testing the portable formats.
 
 ## Android
 

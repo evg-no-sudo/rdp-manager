@@ -38,3 +38,21 @@ server_pid=$!
 for attempt in $(seq 1 50);do if [ -f "$fixture/ready" ];then break;fi;sleep 0.1;done
 if ! cargo test --locked --offline rdp_live -- --ignored > "$fixture/client.log" 2>&1;then cat "$fixture/client.log" "$fixture/server.log";exit 1;fi
 rg "test rdp::|test result:" "$fixture/client.log"
+kill "$server_pid" 2>/dev/null || true
+wait "$server_pid" 2>/dev/null || true
+rm -f "$fixture/ready"
+RDP_MANAGER_TEST_CLIPBOARD=1 "$fixture/server" "$port" "$fixture/cert.pem" "$fixture/key.pem" \
+    "$fixture/clipboard-events.log" "$fixture/ready" "$fixture/changed-cert.pem" \
+    "$fixture/changed-key.pem" >"$fixture/clipboard-server.log" 2>&1 &
+server_pid=$!
+for attempt in $(seq 1 50); do
+    if [ -f "$fixture/ready" ]; then break; fi
+    sleep 0.1
+done
+mkdir "$fixture/clipboard-config"
+if ! XDG_CONFIG_HOME="$fixture/clipboard-config" timeout 12s "$fixture/test-graphics" "$port" clipboard >"$fixture/clipboard-client.log" 2>&1; then
+    cat "$fixture/clipboard-client.log" "$fixture/clipboard-server.log" "$fixture/clipboard-events.log"
+    exit 1
+fi
+grep -Fx CLIPBOARD_CLIENT_TO_SERVER_OK "$fixture/clipboard-events.log"
+grep -Fx CLIPBOARD_SERVER_TO_CLIENT_OK "$fixture/clipboard-client.log"

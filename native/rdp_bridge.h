@@ -11,9 +11,9 @@ typedef struct { const char* source; const char* remote_name; uint64_t size; int
 int rdp_manager_initialize(void);
 const char* rdp_manager_build_config(void);
 RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
-                          const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, int audio_playback, int microphone,
+                          const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, int audio_playback, int microphone, int legacy_rdp,
     const char* gateway_host, uint16_t gateway_port,
-    const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height,
+    const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height, uint32_t desktop_scale,
                           uint32_t keyboard_layout, uint32_t quality, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard);
 int rdp_manager_clipboard_set_text(RdpBridge*, const char*);
 void rdp_manager_clipboard_receive_files(RdpBridge*, RdpClipboard);

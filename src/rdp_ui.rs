@@ -14,6 +14,17 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+fn desktop_scale(widget: &impl IsA<gtk::Widget>) -> u16 {
+    let factor = widget
+        .native()
+        .and_then(|native| native.surface())
+        .map_or_else(
+            || f64::from(widget.scale_factor()),
+            |surface| surface.scale(),
+        );
+    (factor * 100.0).round().clamp(100.0, 500.0) as u16
+}
+
 fn message(label: &gtk::Label, text: &str, success: bool) {
     label.remove_css_class("success");
     label.remove_css_class("error");
@@ -378,11 +389,12 @@ async fn connect_saved(
             }
             path.to_string_lossy().into_owned()
         };
+        let scale = desktop_scale(tabs);
         let (width, height) = match options.resolution {
             1 => (1280, 720),
             2 => (1600, 900),
             3 => (1920, 1080),
-            _ => rdp::desktop_size(tabs.width(), tabs.height(), tabs.scale_factor())
+            _ => rdp::desktop_size(tabs.width(), tabs.height(), scale)
                 .map(|(w, h)| (u32::from(w), u32::from(h)))
                 .unwrap_or((1280, 720)),
         };
@@ -397,12 +409,14 @@ async fn connect_saved(
             printers: options.printers,
             audio_playback: options.audio_playback,
             microphone: options.microphone,
+            legacy_rdp: options.legacy_rdp,
             gateway_host: options.gateway_host,
             gateway_port: options.gateway_port,
             gateway_username: options.gateway_username,
             gateway_password,
             width,
             height,
+            desktop_scale: scale,
             keyboard_layout: options.keyboard_layout,
             quality: options.quality,
             auto_resize: options.resolution == 0,
@@ -912,17 +926,18 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
             return glib::ControlFlow::Break;
         }
         if auto_resize {
-            let dimensions =
-                rdp::desktop_size(picture.width(), picture.height(), picture.scale_factor());
+            let scale = desktop_scale(picture);
+            let dimensions = rdp::desktop_size(picture.width(), picture.height(), scale)
+                .map(|(w, h)| (w, h, scale));
             if dimensions != measured.get() {
                 measured.set(dimensions);
                 changed_at.set(std::time::Instant::now());
             }
-            if let Some((w, h)) = dimensions.filter(|value| {
+            if let Some((w, h, scale)) = dimensions.filter(|value| {
                 Some(*value) != requested.get()
                     && changed_at.get().elapsed() >= Duration::from_millis(200)
             }) {
-                frame_control.resize(w, h);
+                frame_control.resize(w, h, scale);
                 requested.set(dimensions);
             }
         }

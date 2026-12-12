@@ -89,9 +89,9 @@ struct RdpBridge {
     pFrameMarker order_marker;
     RdpgfxClientContext* gfx;
     DispClientContext* disp;
-    BOOL disp_ready;
+    BOOL disp_ready, layout_pending;
     UINT64 disp_max_area;
-    UINT32 desired_width, desired_height, sent_width, sent_height, resize_requests;
+    UINT32 desired_width, desired_height, sent_width, sent_height, desired_scale, sent_scale, resize_requests;
     pcRdpgfxStartFrame gfx_start;
     pcRdpgfxEndFrame gfx_end;
     UINT64 last_frame_ms;
@@ -149,28 +149,59 @@ static UINT gfx_surface_command(RdpgfxClientContext* gfx, const RDPGFX_SURFACE_C
 static UINT display_caps(DispClientContext* disp, UINT32 monitors, UINT32 a, UINT32 b) {
     RdpBridge* bridge = disp->custom;
     EnterCriticalSection(&bridge->graphics_lock);
-    bridge->disp_max_area = (UINT64)a * b;
-    bridge->disp_ready = monitors > 0 && bridge->disp_max_area > 0;
+    /* Bound the product before multiplying by the monitor count. */
+    const UINT64 per_monitor = (UINT64)a * b;
+    bridge->disp_max_area = (per_monitor > 16777216 ? 16777216 : per_monitor) * monitors;
+    bridge->disp_ready = bridge->disp_max_area >= 200u * 200u;
+    bridge->layout_pending = TRUE;
     LeaveCriticalSection(&bridge->graphics_lock);
     return CHANNEL_RC_OK;
+}
+static UINT32 physical_mm(UINT32 pixels, UINT32 percent) {
+    return (pixels * 2540u + 48u * percent) / (96u * percent);
+}
+static UINT32 device_scale(UINT32 percent) {
+    return percent >= 180 ? 180 : percent >= 140 ? 140 : 100;
+}
+/* Use one factor for both axes, subject to the 200-pixel protocol minimum. */
+static UINT32 scaled_dimension(UINT32 pixels, UINT32 factor) {
+    UINT32 scaled = ((pixels * factor) / 8192u) & ~1u;
+    return scaled < 200 ? 200 : scaled;
+}
+static void fit_display_area(UINT32* width, UINT32* height, UINT64 limit) {
+    if ((UINT64)*width * *height <= limit) return;
+    UINT32 low = 0, high = 8192;
+    while (low < high) {
+        UINT32 mid = (low + high + 1) / 2;
+        UINT32 w = scaled_dimension(*width, mid);
+        UINT32 h = scaled_dimension(*height, mid);
+        if ((UINT64)w * h <= limit) low = mid;
+        else high = mid - 1;
+    }
+    *width = scaled_dimension(*width, low);
+    *height = scaled_dimension(*height, low);
 }
 static void send_desktop_size(RdpBridge* bridge) {
     EnterCriticalSection(&bridge->graphics_lock);
     UINT32 w = bridge->desired_width, h = bridge->desired_height;
-    if (bridge->disp && bridge->disp_ready && w && h &&
-        (w != bridge->sent_width || h != bridge->sent_height)) {
-        if ((UINT64)w * h <= bridge->disp_max_area) {
+    if (bridge->disp && bridge->disp_ready && bridge->layout_pending && w && h) {
+        bridge->layout_pending = FALSE;
+        fit_display_area(&w, &h, bridge->disp_max_area);
+        if (w != bridge->sent_width || h != bridge->sent_height || bridge->desired_scale != bridge->sent_scale) {
             DISPLAY_CONTROL_MONITOR_LAYOUT monitor = {0};
             monitor.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
             monitor.Width = w; monitor.Height = h;
-            monitor.PhysicalWidth = (w * 254 + 480) / 960;
-            monitor.PhysicalHeight = (h * 254 + 480) / 960;
-            monitor.DesktopScaleFactor = 100; monitor.DeviceScaleFactor = 100;
-            if (bridge->disp->SendMonitorLayout(bridge->disp, 1, &monitor) == CHANNEL_RC_OK)
+            monitor.PhysicalWidth = physical_mm(w, bridge->desired_scale);
+            monitor.PhysicalHeight = physical_mm(h, bridge->desired_scale);
+            monitor.DesktopScaleFactor = bridge->desired_scale;
+            monitor.DeviceScaleFactor = device_scale(bridge->desired_scale);
+            if (bridge->disp->SendMonitorLayout(bridge->disp, 1, &monitor) == CHANNEL_RC_OK) {
                 bridge->resize_requests++;
-            else bridge->disp_ready = FALSE;
+                bridge->sent_width = w;
+                bridge->sent_height = h;
+                bridge->sent_scale = bridge->desired_scale;
+            } else bridge->disp_ready = FALSE;
         }
-        bridge->sent_width = w; bridge->sent_height = h;
     }
     LeaveCriticalSection(&bridge->graphics_lock);
 }
@@ -886,12 +917,12 @@ static DWORD verify_changed_certificate(freerdp* instance, const char* host, UIN
 }
 
 RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
-    const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, int audio_playback, int microphone,
+    const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, int audio_playback, int microphone, int legacy_rdp,
     const char* gateway_host, uint16_t gateway_port,
-    const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height,
+    const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height, uint32_t desktop_scale,
     uint32_t keyboard_layout, uint32_t quality, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard) {
     if (!host || !user || !password || !domain || !shared_folder || !frame || !certificate || !port ||
-        !clipboard || !gateway_host || (*gateway_host && !gateway_port) || !width || !height || width > 8192 || height > 8192 || (uint64_t)width * height > 16777216) return NULL;
+        !clipboard || !gateway_host || (*gateway_host && !gateway_port) || desktop_scale < 100 || desktop_scale > 500 || !width || !height || width > 8192 || height > 8192 || (uint64_t)width * height > 16777216) return NULL;
     RdpBridge* bridge = calloc(1, sizeof(*bridge));
     if (!bridge) return NULL;
     atomic_init(&bridge->cancelled, 0);
@@ -943,15 +974,25 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     }
     SET_UINT(FreeRDP_DesktopWidth, width);
     SET_UINT(FreeRDP_DesktopHeight, height);
+    SET_UINT(FreeRDP_DesktopPhysicalWidth, physical_mm(width, desktop_scale));
+    SET_UINT(FreeRDP_DesktopPhysicalHeight, physical_mm(height, desktop_scale));
+    SET_UINT(FreeRDP_DesktopScaleFactor, desktop_scale);
+    SET_UINT(FreeRDP_DeviceScaleFactor, device_scale(desktop_scale));
     SET_UINT(FreeRDP_ColorDepth, 32);
     SET_UINT(FreeRDP_KeyboardLayout, keyboard_layout);
     SET_UINT(FreeRDP_KeyboardType, 4);
     SET_UINT(FreeRDP_KeyboardSubType, 0);
     SET_UINT(FreeRDP_KeyboardFunctionKey, 12);
     SET_UINT(FreeRDP_TcpConnectTimeout, 10000);
-    SET_BOOL(FreeRDP_TlsSecurity, TRUE);
-    SET_BOOL(FreeRDP_NlaSecurity, TRUE);
-    SET_BOOL(FreeRDP_RdpSecurity, FALSE);
+    /* Explicit /sec:rdp only. Never fall back after a TLS or NLA failure. */
+    SET_BOOL(FreeRDP_TlsSecurity, !legacy_rdp);
+    SET_BOOL(FreeRDP_NlaSecurity, !legacy_rdp);
+    SET_BOOL(FreeRDP_RdpSecurity, legacy_rdp);
+    if (legacy_rdp) {
+        SET_BOOL(FreeRDP_ExtSecurity, FALSE);
+        SET_BOOL(FreeRDP_AadSecurity, FALSE);
+        SET_BOOL(FreeRDP_UseRdpSecurityLayer, TRUE);
+    }
     SET_BOOL(FreeRDP_IgnoreCertificate, FALSE);
     SET_BOOL(FreeRDP_AutoAcceptCertificate, FALSE);
     SET_BOOL(FreeRDP_AutoDenyCertificate, FALSE);
@@ -1095,8 +1136,10 @@ int rdp_manager_input(RdpBridge* bridge, uint32_t kind, uint16_t flags, uint16_t
         case 4: return freerdp_input_send_keyboard_pause_event(input);
         case 5: return freerdp_input_send_focus_in_event(input, flags);
         case 6:
-            if (a < 200 || b < 200 || a > 8192 || b > 8192 || (UINT64)a*b > 16777216) return 1;
+            if (flags < 100 || flags > 500 || a < 200 || b < 200 || a > 8192 || b > 8192 || (UINT64)a*b > 16777216) return 1;
             EnterCriticalSection(&bridge->graphics_lock);
+            bridge->layout_pending = TRUE;
+            bridge->desired_scale = flags;
             bridge->desired_width = a & ~1u; bridge->desired_height = b & ~1u;
             LeaveCriticalSection(&bridge->graphics_lock);
             return 1;

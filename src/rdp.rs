@@ -50,6 +50,7 @@ extern "C" {
         printers: c_int,
         audio_playback: c_int,
         microphone: c_int,
+        legacy_rdp: c_int,
         gateway_host: *const c_char,
         gateway_port: u16,
         gateway_username: *const c_char,
@@ -57,6 +58,7 @@ extern "C" {
         gateway_password: *const c_char,
         width: u32,
         height: u32,
+        desktop_scale: u32,
         keyboard_layout: u32,
         quality: u32,
         opaque: *mut c_void,
@@ -112,12 +114,12 @@ pub fn diagnostics() -> String {
     format!("FreeRDP build capabilities (not proof of active GPU decoding):\n{flags}\nPresentation: GDI -> CPU copy -> GDK MemoryTexture; zero-copy not implemented.")
 }
 
-pub fn desktop_size(width: i32, height: i32, scale: i32) -> Option<(u16, u16)> {
-    if width < 1 || height < 1 || scale < 1 {
+pub fn desktop_size(width: i32, height: i32, scale: u16) -> Option<(u16, u16)> {
+    if width < 1 || height < 1 || !(100..=500).contains(&scale) {
         return None;
     }
-    let w = f64::from(width) * f64::from(scale);
-    let h = f64::from(height) * f64::from(scale);
+    let w = f64::from(width) * f64::from(scale) / 100.0;
+    let h = f64::from(height) * f64::from(scale) / 100.0;
     let factor = 1.0f64
         .min(8192.0 / w)
         .min(8192.0 / h)
@@ -138,12 +140,14 @@ pub struct Config {
     pub printers: bool,
     pub audio_playback: bool,
     pub microphone: bool,
+    pub legacy_rdp: bool,
     pub gateway_host: String,
     pub gateway_port: u16,
     pub gateway_username: String,
     pub gateway_password: Zeroizing<String>,
     pub width: u32,
     pub height: u32,
+    pub desktop_scale: u16,
     pub keyboard_layout: u32,
     pub quality: u32,
     pub auto_resize: bool,
@@ -225,7 +229,7 @@ pub struct Control {
     tx: SyncSender<Input>,
     motion: Mutex<Option<Input>>,
     frame: Mutex<Option<Frame>>,
-    resize: Mutex<Option<(u16, u16)>>,
+    resize: Mutex<Option<(u16, u16, u16)>>,
     clipboard: Mutex<Option<ClipboardOffer>>,
 }
 enum ClipboardOffer {
@@ -329,9 +333,9 @@ impl Control {
             self.send(Input::scan(code, false, false));
         }
     }
-    pub fn resize(&self, width: u16, height: u16) {
+    pub fn resize(&self, width: u16, height: u16, scale: u16) {
         if let Ok(mut pending) = self.resize.lock() {
-            *pending = Some((width, height));
+            *pending = Some((width, height, scale));
         }
         self.wake_input();
     }
@@ -694,6 +698,7 @@ fn run(
             i32::from(config.printers),
             i32::from(config.audio_playback),
             i32::from(config.microphone),
+            i32::from(config.legacy_rdp),
             gateway_host.as_ptr(),
             config.gateway_port,
             gateway_user.as_ptr(),
@@ -701,6 +706,7 @@ fn run(
             gateway_password.as_ptr().cast(),
             config.width,
             config.height,
+            u32::from(config.desktop_scale),
             config.keyboard_layout,
             config.quality,
             callbacks as *mut _ as *mut c_void,
@@ -781,7 +787,7 @@ fn run(
                     break;
                 }
             }
-            if let Some((w, h)) = control
+            if let Some((w, h, scale)) = control
                 .resize
                 .lock()
                 .ok()
@@ -789,8 +795,9 @@ fn run(
             {
                 config.width = u32::from(w);
                 config.height = u32::from(h);
+                config.desktop_scale = scale;
                 unsafe {
-                    rdp_manager_input(native, 6, 0, w, h);
+                    rdp_manager_input(native, 6, scale, w, h);
                 }
             }
             if let Some(offer) = control
@@ -937,11 +944,14 @@ mod tests {
     }
     #[test]
     fn desktop_dimensions_match_window_scale_and_protocol_limits() {
-        assert_eq!(desktop_size(1281, 721, 1), Some((1280, 720)));
-        assert_eq!(desktop_size(800, 600, 2), Some((1600, 1200)));
-        assert_eq!(desktop_size(8192, 8192, 1), Some((4096, 4096)));
-        assert_eq!(desktop_size(1, 1, 1), Some((200, 200)));
-        assert_eq!(desktop_size(0, 720, 1), None);
+        assert_eq!(desktop_size(1281, 721, 100), Some((1280, 720)));
+        assert_eq!(desktop_size(800, 600, 150), Some((1200, 900)));
+        assert_eq!(desktop_size(800, 600, 175), Some((1400, 1050)));
+        assert_eq!(desktop_size(800, 600, 125), Some((1000, 750)));
+        assert_eq!(desktop_size(800, 600, 200), Some((1600, 1200)));
+        assert_eq!(desktop_size(8192, 8192, 100), Some((4096, 4096)));
+        assert_eq!(desktop_size(1, 1, 100), Some((200, 200)));
+        assert_eq!(desktop_size(0, 720, 100), None);
     }
 
     #[test]
@@ -978,12 +988,14 @@ mod tests {
             printers: false,
             audio_playback: false,
             microphone: false,
+            legacy_rdp: false,
             gateway_host: String::new(),
             gateway_port: 443,
             gateway_username: String::new(),
             gateway_password: Zeroizing::new(String::new()),
             width: 640,
             height: 480,
+            desktop_scale: 125,
             auto_resize: false,
             keyboard_layout: 0x419,
             quality: 0,
@@ -1080,7 +1092,7 @@ mod tests {
             "Cyrillic UTF-16 did not reach the server"
         );
         assert!(
-            log.contains("LAYOUT:1049"),
+            log.contains("LAYOUT:1049") && log.contains("INITIAL_SCALE:125"),
             "Russian RDP keyboard layout was not advertised"
         );
         let log = std::fs::read_to_string(root.join("input.log")).unwrap();
@@ -1239,20 +1251,25 @@ mod tests {
             received,
             "No negotiated EGFX frame (check LoadChannels callback)"
         );
-        control.resize(1312, 776);
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        let mut resized = false;
-        while std::time::Instant::now() < deadline {
-            if std::fs::read_to_string(root.join("input.log"))
+        // The peer advertises 2 × 1024 × 1024 pixels of total display area.
+        for (width, height, scale, expected) in [
+            (1600, 900, 150, "DISP:1600:900:150"),
+            (1600, 900, 175, "DISP:1600:900:175"),
+            (1600, 900, 200, "DISP:1600:900:200"),
+            (4096, 2048, 200, "DISP:2048:1024:200"),
+            (1280, 720, 125, "DISP:1280:720:125"),
+        ] {
+            control.resize(width, height, scale);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !std::fs::read_to_string(root.join("input.log"))
                 .unwrap()
-                .contains("DISP:1312:776")
+                .lines()
+                .any(|line| line == expected)
             {
-                resized = true;
-                break;
+                assert!(std::time::Instant::now() < deadline, "Missing server layout {expected}");
+                std::thread::sleep(Duration::from_millis(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(resized, "Display-control layout did not reach the server");
         control.stop();
         loop {
             if matches!(

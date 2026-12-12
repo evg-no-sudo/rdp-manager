@@ -33,21 +33,45 @@ static UINT get_ids(RdpgfxClientContext* gfx,UINT16** ids,UINT16* count){
     if(*count){*ids=malloc(sizeof(UINT16));assert(*ids);**ids=1;}return 0;
 }
 int main(int argc,char** argv){
-    assert(argc==2);
+    assert(argc==2 || (argc==3 && strcmp(argv[2],"clipboard")==0));
     assert(rdp_manager_initialize());
-    Probe probe={.expected=0x11};
-    RdpBridge* bridge=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,1,0,0,"",443,"","","",640,480,0x419,3,&probe,capture,cert,clipboard);
-    assert(bridge&&rdp_manager_connect(bridge));
-    RdpBridge* compatibility=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,0,0,"",443,"","","",640,480,0x419,2,&probe,capture,cert,clipboard);
+    Probe probe={.expected=0x11,.busy=argc==3};
+    RdpBridge* bridge=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,1,0,0,0,"",443,"","","",640,480,100,0x419,3,&probe,capture,cert,clipboard);
+    assert(bridge);
+    rdpSettings* defaults = bridge->instance->context->settings;
+    assert(freerdp_settings_get_bool(defaults, FreeRDP_NlaSecurity));
+    assert(freerdp_settings_get_bool(defaults, FreeRDP_TlsSecurity));
+    assert(!freerdp_settings_get_bool(defaults, FreeRDP_RdpSecurity));
+    assert(rdp_manager_connect(bridge));
+    if (argc == 3) {
+        assert(rdp_manager_clipboard_set_text(bridge,"Клиент → сервер\nСтрока 2 🙂"));
+        const UINT64 deadline = GetTickCount64() + 8000;
+        while (!probe.clipboard[0] && GetTickCount64() < deadline)
+            assert(rdp_manager_poll(bridge)>0);
+        assert(strcmp(probe.clipboard,"Сервер → клиент\nДругая строка 🚀")==0);
+        puts("CLIPBOARD_SERVER_TO_CLIENT_OK");
+        rdp_manager_free(bridge);
+        return 0;
+    }
+    RdpBridge* legacy=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,0,0,1,"",443,"","","",640,480,100,0x419,2,&probe,capture,cert,clipboard);
+    assert(legacy);
+    rdpSettings* legacy_settings = legacy->instance->context->settings;
+    assert(freerdp_settings_get_bool(legacy_settings, FreeRDP_RdpSecurity));
+    assert(freerdp_settings_get_bool(legacy_settings, FreeRDP_UseRdpSecurityLayer));
+    assert(!freerdp_settings_get_bool(legacy_settings, FreeRDP_TlsSecurity));
+    assert(!freerdp_settings_get_bool(legacy_settings, FreeRDP_NlaSecurity));
+    assert(!freerdp_settings_get_bool(legacy_settings, FreeRDP_IgnoreCertificate));
+    rdp_manager_free(legacy);
+    RdpBridge* compatibility=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,0,0,0,"",443,"","","",640,480,100,0x419,2,&probe,capture,cert,clipboard);
     assert(compatibility);
     assert(freerdp_settings_get_bool(compatibility->instance->context->settings,FreeRDP_SoftwareGdi));
     if(strstr(freerdp_get_build_config(),"WITH_GFX_H264=ON"))assert(freerdp_settings_get_bool(compatibility->instance->context->settings,FreeRDP_GfxH264));
     rdp_manager_free(compatibility);
-    RdpBridge* avc444=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,0,0,"",443,"","","",640,480,0x419,4,&probe,capture,cert,clipboard);
+    RdpBridge* avc444=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,0,0,0,0,"",443,"","","",640,480,100,0x419,4,&probe,capture,cert,clipboard);
     assert(avc444);
     assert(freerdp_settings_get_uint32(avc444->instance->context->settings,FreeRDP_GfxCapsFilter)==(1u<<1));
     assert(freerdp_settings_get_bool(avc444->instance->context->settings,FreeRDP_SupportGraphicsPipeline));
-    RdpBridge* shared=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","/tmp",0,0,0,0,"",443,"","","",640,480,0x419,4,&probe,capture,cert,clipboard);
+    RdpBridge* shared=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","/tmp",0,0,0,0,0,"",443,"","","",640,480,100,0x419,4,&probe,capture,cert,clipboard);
     assert(shared);
     assert(freerdp_settings_get_bool(shared->instance->context->settings,FreeRDP_DeviceRedirection));
     assert(freerdp_device_collection_find_type(shared->instance->context->settings,RDPDR_DTYP_FILESYSTEM));
