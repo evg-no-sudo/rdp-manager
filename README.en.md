@@ -2,9 +2,9 @@
 
 [Русский](README.md) · [Roadmap](ROADMAP.en.md) · [Releases](https://github.com/evg-no-sudo/rdp-manager/releases)
 
-Native RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to Windows RDP and Linux/xrdp. The project targets Cinnamon, GNOME and KDE Plasma on X11 and Wayland.
+RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to Windows RDP and Linux/xrdp. The project targets Cinnamon, GNOME and KDE Plasma on X11 and Wayland.
 
-![Active RDP session with the connections sidebar](docs/screenshots/rdp-session.png)
+![Debian XFCE in Linux RDP Manager with the connections sidebar](docs/screenshots/rdp-session.png)
 
 ## Features
 
@@ -18,6 +18,10 @@ Native RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Conne
 - **Interface and updates.** System, light and dark themes, Russian and English UI with system detection and manual selection. Includes What's New and About, automatic and manual update checks, and installation of verified DEB updates with system authorization and an option to restart.
 
 ## Screenshots
+
+**Windows 11 in fullscreen mode**
+
+![Windows 11 in fullscreen mode](docs/screenshots/windows-session.png)
 
 **Connection profile settings and profile groups**
 

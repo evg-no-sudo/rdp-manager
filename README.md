@@ -2,9 +2,9 @@
 
 [English](README.en.md) · [Планы](ROADMAP.md) · [Релизы](https://github.com/evg-no-sudo/rdp-manager/releases)
 
-Нативный RDP-клиент для Linux на Rust, GTK4, libadwaita и FreeRDP. Подключается к Windows RDP и Linux/xrdp. Целевые окружения — Cinnamon, GNOME и KDE Plasma на X11 и Wayland.
+RDP-клиент для Linux на Rust, GTK4, libadwaita и FreeRDP. Подключается к Windows RDP и Linux/xrdp. Целевые окружения — Cinnamon, GNOME и KDE Plasma на X11 и Wayland.
 
-![Активная RDP-сессия с боковой панелью подключений](docs/screenshots/rdp-session.png)
+![Debian XFCE в окне Linux RDP Manager с панелью подключений](docs/screenshots/rdp-session.png)
 
 ## Возможности
 
@@ -18,6 +18,10 @@
 - **Интерфейс и обновления.** Системная, светлая и тёмная тема. Русский и английский языки с выбором по системе и вручную. Разделы «Что нового» и «О программе», автоматическая и ручная проверка обновлений, установка проверенного DEB с системным подтверждением прав и предложением перезапуска.
 
 ## Скриншоты
+
+**Windows 11 в полноэкранном режиме**
+
+![Windows 11 в полноэкранном режиме](docs/screenshots/windows-session.png)
 
 **Настройки профиля и группы подключений**
 
