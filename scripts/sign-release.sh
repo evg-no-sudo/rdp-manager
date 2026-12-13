@@ -9,9 +9,14 @@ fi
 repository=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 key=$(realpath -- "$RDP_RELEASE_SIGNING_KEY")
 version=$1
+# Accept historical numbered packages, release candidates and stable versions.
 case "$version" in
-    ''|*[!0-9.-]*) exit 2 ;;
+    *[!0-9a-z.-]*) exit 2 ;;
 esac
+if ! printf '%s\n' "$version" | LC_ALL=C grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+(-((rc|beta)[.])?[0-9]+)?$'; then
+    echo "Invalid release version" >&2
+    exit 2
+fi
 cd -- "$2"
 temp=$(mktemp -d .release-signing.XXXXXXXX)
 trap 'rm -rf -- "$temp"' EXIT
