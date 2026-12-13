@@ -151,14 +151,7 @@ pub fn restart_command() -> InstallResult<Command> {
 }
 
 pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
-    let version = tag.strip_prefix('v').ok_or("Invalid release tag")?;
-    let version = version.strip_suffix("-beta").unwrap_or(version);
-    if !version
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-'))
-    {
-        return Err("Invalid release tag".into());
-    }
+    let version = crate::updates::asset_version(tag).ok_or("Invalid release tag")?;
     let (filename, image) = match target {
         Target::Deb(platform) => (format!("rdp-manager_{version}_{platform}_amd64.deb"), None),
         Target::AppImage => {
@@ -200,11 +193,7 @@ pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
         &package,
         128 * 1024 * 1024,
     )?;
-    let mut sha = Sha256::new();
-    io::copy(&mut std::fs::File::open(&package)?, &mut sha)?;
-    if format!("{:x}", sha.finalize()) != expected {
-        return Err("Package checksum mismatch".into());
-    }
+    verify_download(&package, expected)?;
     if let Some((path, original)) = image {
         replace_image(&path, &original, &package)?;
         return Ok(true);
@@ -218,7 +207,10 @@ pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
     if !output.status.success()
         || !fields.lines().eq([
             "Package: rdp-manager",
-            &format!("Version: {version}"),
+            &format!(
+                "Version: {}",
+                version.replace("-rc.", "~rc.").replace("-beta.", "~beta.")
+            ),
             "Architecture: amd64",
         ])
     {
@@ -236,6 +228,15 @@ pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
             .to_owned()
             .into()),
     }
+}
+
+fn verify_download(package: &Path, expected: &str) -> InstallResult<()> {
+    let mut sha = Sha256::new();
+    io::copy(&mut std::fs::File::open(package)?, &mut sha)?;
+    if format!("{:x}", sha.finalize()) != expected {
+        return Err("Package checksum mismatch".into());
+    }
+    Ok(())
 }
 
 fn verify_manifest(key: &Path, manifest: &Path, signature: &Path) -> InstallResult<()> {
@@ -265,6 +266,36 @@ fn manifest_digest<'a>(manifest: &'a str, filename: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Set RDP_QA_IMAGES to a directory with previous.AppImage, the new AppImage, public.pem and signed SHA256SUMS"]
+    fn upgrade_signed_image() {
+        let root = PathBuf::from(std::env::var_os("RDP_QA_IMAGES").unwrap());
+        let work = tempfile::tempdir().unwrap();
+        let image = work.path().join("custom-name.AppImage");
+        std::fs::copy(root.join("previous.AppImage"), &image).unwrap();
+        let original = check_image(&image).unwrap();
+        let manifest = root.join("SHA256SUMS");
+        let key = root.join("public.pem");
+        let sig = root.join("SHA256SUMS.sig");
+        verify_manifest(&key, &manifest, &sig).unwrap();
+        let sums = std::fs::read_to_string(&manifest).unwrap();
+        let file = format!("rdp-manager_{}_x86_64.AppImage", crate::build_version());
+        let digest = manifest_digest(&sums, &file).unwrap();
+        let package = work.path().join("download");
+        std::fs::write(&package, b"corrupt").unwrap();
+        assert!(verify_manifest(&key, &package, &sig).is_err());
+        assert!(verify_download(&package, digest).is_err());
+        std::fs::copy(root.join(file), &package).unwrap();
+        verify_download(&package, digest).unwrap();
+        replace_image(&image, &original, &package).unwrap();
+        verify_download(&image, digest).unwrap();
+        assert!(Command::new(image)
+            .args(["--appimage-extract-and-run", "--help"])
+            .status()
+            .unwrap()
+            .success());
+    }
 
     #[test]
     fn compatibility_loader_must_run_the_bundled_client() {

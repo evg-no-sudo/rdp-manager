@@ -54,6 +54,8 @@ rdp-manager
 
 If you use AppImage 0.1.0-61 or earlier, replace the file manually. Starting with 0.1.0-62, you can install future updates from the app.
 
+Starting with build 0.1.0-63, open **Connections → ⋮ → Update channel**. **Stable** (default) offers stable releases only. **Beta** also includes betas and release candidates. Both automatic and manual checks use this setting. Switching channels does not downgrade the installed version.
+
 Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v0.1.0-62-beta). Run from the download directory:
 
 ```sh

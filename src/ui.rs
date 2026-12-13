@@ -641,6 +641,22 @@ fn create_session_window(
     theme_menu.append(Some(tr!("Светлая", "Light")), Some("app.theme::light"));
     theme_menu.append(Some(tr!("Тёмная", "Dark")), Some("app.theme::dark"));
     menu.append_submenu(Some(tr!("Тема оформления", "Appearance")), &theme_menu);
+    let channel = gtk::gio::Menu::new();
+    channel.append(
+        Some(tr!(
+            "Stable — стабильные версии",
+            "Stable — stable releases"
+        )),
+        Some("app.update-channel::stable"),
+    );
+    channel.append(
+        Some(tr!(
+            "Beta — включая бета-версии и RC",
+            "Beta — include betas and RCs"
+        )),
+        Some("app.update-channel::beta"),
+    );
+    menu.append_submenu(Some(tr!("Канал обновлений", "Update channel")), &channel);
     let language = gtk::gio::Menu::new();
     language.append(
         Some(tr!("Системный", "System default")),

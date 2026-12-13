@@ -16,7 +16,7 @@ deb=$(realpath "$1")
 tool=$(realpath "$2")
 runtime=$(realpath "$3")
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-version=$(dpkg-deb -f "$deb" Version)
+version=$(dpkg-deb -f "$deb" Version | tr "~" "-")
 [ "$(dpkg-deb -f "$deb" Package)" = rdp-manager ]
 [ "$(dpkg-deb -f "$deb" Architecture)" = amd64 ]
 out="$root/target/dist"

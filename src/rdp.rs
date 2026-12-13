@@ -568,8 +568,24 @@ fn server_went_offline(config: &Config, control: &Control) -> bool {
     !control.is_stopped()
 }
 
-fn connection_error(code: u32, name: &str) -> String {
+fn connection_error(code: u32, name: &str, gateway: bool) -> String {
     let stage = match code {
+        0x8007_59db => tr!(
+            "RD Gateway отклонил вход. Проверьте разрешение на подключение к шлюзу (CAP)",
+            "RD Gateway rejected sign-in. Check the connection authorization policy (CAP)"
+        ),
+        0x8007_59da => tr!(
+            "RD Gateway запретил доступ к этому серверу. Проверьте политику доступа к ресурсам (RAP)",
+            "RD Gateway denied access to this server. Check the resource authorization policy (RAP)"
+        ),
+        0x20016 if gateway => tr!(
+            "Доступ запрещён. Проверьте учётные данные и права доступа к шлюзу и серверу",
+            "Access denied. Check credentials and permissions for RD Gateway and the server"
+        ),
+        0x2000c if gateway => tr!(
+            "Не удалось согласовать подключение через RD Gateway. Проверьте доступность службы шлюза и настройки безопасности RDP",
+            "Could not negotiate a connection through RD Gateway. Check gateway service availability and RDP security settings"
+        ),
         0x20004 | 0x20005 => tr!(
             "Не удалось определить адрес сервера",
             "Could not resolve the server address"
@@ -762,6 +778,38 @@ impl From<&str> for RunFailure {
     }
 }
 
+// FreeRDP aborts PostConnect when the Pulse backend cannot start. Avoid
+// registering it on desktops without the default Pulse/PipeWire socket.
+// Leave explicit server, runtime and client configurations to libpulse.
+fn playback_available() -> bool {
+    if ["PULSE_SERVER", "PULSE_RUNTIME_PATH", "PULSE_CLIENTCONFIG"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        return true;
+    }
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return true;
+    };
+    let socket = std::path::Path::new(&runtime).join("pulse/native");
+    if !matches!(socket.try_exists(), Ok(false)) {
+        return true;
+    }
+    let config = gtk::glib::user_config_dir().join("pulse/client.conf");
+    if config.exists() || gtk::glib::home_dir().join(".pulse/client.conf").exists() {
+        return true;
+    }
+    // A system-wide default-server may point to a network audio service.
+    if std::fs::read_to_string("/etc/pulse/client.conf").is_ok_and(|text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("default-server"))
+    }) {
+        return true;
+    }
+    eprintln!("[rdp-audio] No default PulseAudio socket. Continuing without playback.");
+    false
+}
+
 fn run(
     config: &mut Config,
     control: &Control,
@@ -828,7 +876,7 @@ fn run(
             shared_folder.as_ptr(),
             i32::from(config.smartcards),
             i32::from(config.printers),
-            i32::from(config.audio_playback),
+            i32::from(config.audio_playback && playback_available()),
             i32::from(config.microphone),
             i32::from(config.legacy_rdp),
             gateway_host.as_ptr(),
@@ -995,7 +1043,7 @@ fn run(
     if !connected && !control.stopped.load(Ordering::Acquire) {
         return Err(RunFailure {
             code,
-            message: connection_error(code, &name),
+            message: connection_error(code, &name, !config.gateway_host.is_empty()),
         });
     }
     Ok(code)
@@ -1102,11 +1150,17 @@ mod tests {
     }
     #[test]
     fn failure_diagnostics_preserve_protocol_details() {
-        let tls = connection_error(0x20008, "ERRCONNECT_TLS_CONNECT_FAILED");
+        assert!(connection_error(0x8007_59db, "NAP", true).contains("CAP"));
+        assert!(connection_error(0x8007_59da, "denied", true).contains("RAP"));
+        assert_ne!(
+            connection_error(0x20016, "denied", true),
+            connection_error(0x20016, "denied", false)
+        );
+        let tls = connection_error(0x20008, "ERRCONNECT_TLS_CONNECT_FAILED", false);
         assert!(tls.contains("TLS") && tls.contains("ERRCONNECT_TLS_CONNECT_FAILED (0x00020008)"));
         assert_ne!(
-            connection_error(0x20005, "dns").split('—').next(),
-            connection_error(0x20009, "auth").split('—').next()
+            connection_error(0x20005, "dns", false).split('—').next(),
+            connection_error(0x20009, "auth", false).split('—').next()
         );
     }
 

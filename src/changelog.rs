@@ -28,6 +28,13 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
+            "0.1.0-63",
+            tr!(
+                "В меню подключений появился выбор канала обновлений. Stable предлагает только стабильные версии. Beta также включает бета-версии и кандидаты в релиз. Смена канала не понижает установленную версию.\n\nПри отказе RD Gateway клиент подсказывает, что проверить — разрешение на вход через шлюз или доступ к конкретному серверу. Если стандартный аудиосервер недоступен, сеанс можно открыть без звука.",
+                "Choose an update channel in the Connections menu. Stable offers stable releases only. Beta also includes betas and release candidates. Changing channels never downgrades the installed version.\n\nRD Gateway errors now distinguish gateway sign-in policies from server access policies. Sessions can start without playback when the default audio service is missing."
+            ),
+        ),
+        (
             "0.1.0-62",
             tr!(
                 "AppImage теперь может установить обновление после проверки подписи и предложить перезапуск. Имя файла и профили сохраняются.\n\nИсправили вход через RD Gateway с учётными данными рабочего стола. В предупреждении о сертификате видно, какой узел требует подтверждения — шлюз или удалённый компьютер.\n\nУлучшили восстановление связи после перезагрузки сервера и обрыва соединения со шлюзом. Ограничили число повторных попыток и уточнили сообщения об ошибках. Исправили сбой при одновременном входе в несколько сеансов.",

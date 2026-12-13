@@ -20,7 +20,9 @@ fi
 cargo build --release --locked
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 test -n "$version"
-version="$version-$(cat data/deb-revision)"
+revision=$(cat data/deb-revision)
+version="$version${revision:+-$revision}"
+deb_version=$(printf '%s' "$version" | sed 's/-rc[.]/~rc./;s/-beta[.]/~beta./')
 out="$root/target/dist"
 mkdir -p "$out"
 work=$(mktemp -d "$out/deb.XXXXXXXX")
@@ -88,7 +90,7 @@ depends=${depends#shlibs:Depends=}
 test -n "$depends"
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: rdp-manager
-Version: $version
+Version: $deb_version
 Architecture: amd64
 Section: net
 Priority: optional

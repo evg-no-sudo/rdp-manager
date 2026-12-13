@@ -25,11 +25,11 @@ use adw::prelude::*;
 const APP_ID: &str = "io.github.rdpmanager.RdpManager";
 
 fn build_version() -> String {
-    format!(
-        "{}-{}",
-        env!("CARGO_PKG_VERSION"),
-        include_str!("../data/deb-revision").trim()
-    )
+    let version = env!("CARGO_PKG_VERSION");
+    match include_str!("../data/deb-revision").trim() {
+        "" => version.to_owned(),
+        revision => format!("{version}-{revision}"),
+    }
 }
 
 fn theme_scheme(theme: &str) -> Option<adw::ColorScheme> {
@@ -110,6 +110,7 @@ fn main() -> gtk::glib::ExitCode {
     app.add_action(&restart);
     app.connect_startup(|app| {
         install_theme_action(app);
+        updates::install_channel_action(app);
         i18n::install_action(app);
         if let Some(display) = gtk::gdk::Display::default() {
             let css = gtk::CssProvider::new();
