@@ -159,7 +159,10 @@ fn main() -> gtk::glib::ExitCode {
     if restart_requested.get() {
         use std::os::unix::process::CommandExt;
         drop(app);
-        let error = std::process::Command::new("/usr/bin/rdp-manager").exec();
+        let error = match update_install::restart_command() {
+            Ok(mut command) => command.exec().to_string(),
+            Err(err) => err.to_string(),
+        };
         eprintln!("[rdp-update] restart failed: {error}");
         return gtk::glib::ExitCode::FAILURE;
     }

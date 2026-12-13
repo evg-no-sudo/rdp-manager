@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -12,8 +13,12 @@ pub enum Target {
 }
 
 pub fn target() -> Target {
-    if std::env::var_os("APPIMAGE").is_some() {
-        return Target::AppImage;
+    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
+        return if image_path().is_ok() {
+            Target::AppImage
+        } else {
+            Target::Manual
+        };
     }
     if std::env::consts::ARCH != "x86_64" || Path::new("/.flatpak-info").exists() {
         return Target::Manual;
@@ -63,7 +68,69 @@ fn download(
     Ok(())
 }
 
-pub fn install_deb(tag: &str, platform: &str) -> InstallResult<bool> {
+fn image_path() -> InstallResult<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDIR").ok_or("Missing APPDIR")?);
+    let path = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Missing APPIMAGE")?);
+    if !path.is_absolute()
+        || std::env::current_exe()?.canonicalize()?
+            != dir.join("usr/lib/rdp-manager/rdp-manager").canonicalize()?
+    {
+        return Err("Not running from the expected AppImage".into());
+    }
+    Ok(path)
+}
+
+fn check_image(path: &Path) -> InstallResult<std::fs::Metadata> {
+    let meta = path.symlink_metadata()?;
+    let owner = std::fs::metadata("/proc/self")?.uid();
+    if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1 {
+        return Err("AppImage must be a regular file owned by the current user".into());
+    }
+    let mut header = [0; 11];
+    std::fs::File::open(path)?.read_exact(&mut header)?;
+    if &header[..4] != b"\x7fELF" || &header[8..] != b"AI\x02" {
+        return Err("Invalid AppImage header".into());
+    }
+    Ok(meta)
+}
+
+fn replace_image(path: &Path, original: &std::fs::Metadata, package: &Path) -> InstallResult<()> {
+    check_image(package)?;
+    let now = check_image(path)?;
+    if (
+        original.dev(),
+        original.ino(),
+        original.ctime(),
+        original.ctime_nsec(),
+    ) != (now.dev(), now.ino(), now.ctime(), now.ctime_nsec())
+    {
+        return Err("AppImage changed while downloading".into());
+    }
+    let file = std::fs::File::open(package)?;
+    file.set_permissions(std::fs::Permissions::from_mode(original.mode() & 0o755))?;
+    file.sync_all()?;
+    std::fs::rename(package, path)?;
+    Ok(())
+}
+
+pub fn restart_command() -> InstallResult<Command> {
+    if std::env::var_os("APPIMAGE").is_none() {
+        return Ok(Command::new("/usr/bin/rdp-manager"));
+    }
+    let mut command = Command::new(image_path()?);
+    for name in [
+        "APPDIR",
+        "APPIMAGE",
+        "LD_LIBRARY_PATH",
+        "GSETTINGS_SCHEMA_DIR",
+        "RDP_MANAGER_ICON_PATH",
+    ] {
+        command.env_remove(name);
+    }
+    Ok(command)
+}
+
+pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
     let version = tag.strip_prefix('v').ok_or("Invalid release tag")?;
     let version = version.strip_suffix("-beta").unwrap_or(version);
     if !version
@@ -72,9 +139,24 @@ pub fn install_deb(tag: &str, platform: &str) -> InstallResult<bool> {
     {
         return Err("Invalid release tag".into());
     }
-    let filename = format!("rdp-manager_{version}_{platform}_amd64.deb");
+    let (filename, image) = match target {
+        Target::Deb(platform) => (format!("rdp-manager_{version}_{platform}_amd64.deb"), None),
+        Target::AppImage => {
+            let path = image_path()?;
+            let original = check_image(&path)?;
+            (
+                format!("rdp-manager_{version}_x86_64.AppImage"),
+                Some((path, original)),
+            )
+        }
+        Target::Manual => return Err("Manual update required".into()),
+    };
     let base = format!("{}/releases/download/{tag}", crate::updates::REPOSITORY);
-    let temp = tempfile::tempdir()?;
+    // Stage on the same filesystem so rename is atomic, even while mounted.
+    let temp = match &image {
+        Some((path, _)) => tempfile::tempdir_in(path.parent().ok_or("Missing image directory")?)?,
+        None => tempfile::tempdir()?,
+    };
     let manifest = temp.path().join("SHA256SUMS");
     let signature = temp.path().join("SHA256SUMS.sig");
     let key = temp.path().join("release-signing-public.pem");
@@ -102,6 +184,10 @@ pub fn install_deb(tag: &str, platform: &str) -> InstallResult<bool> {
     io::copy(&mut std::fs::File::open(&package)?, &mut sha)?;
     if format!("{:x}", sha.finalize()) != expected {
         return Err("Package checksum mismatch".into());
+    }
+    if let Some((path, original)) = image {
+        replace_image(&path, &original, &package)?;
+        return Ok(true);
     }
     let output = Command::new("/usr/bin/dpkg-deb")
         .arg("--field")
@@ -134,6 +220,7 @@ pub fn install_deb(tag: &str, platform: &str) -> InstallResult<bool> {
 
 fn verify_manifest(key: &Path, manifest: &Path, signature: &Path) -> InstallResult<()> {
     let status = Command::new("/usr/bin/openssl")
+        .env_remove("LD_LIBRARY_PATH")
         .args(["pkeyutl", "-verify", "-pubin", "-rawin", "-inkey"])
         .arg(key)
         .arg("-in")
@@ -158,6 +245,30 @@ fn manifest_digest<'a>(manifest: &'a str, filename: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_replacement_is_atomic_and_rejects_stale_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("client.AppImage");
+        let download = dir.path().join("download");
+        let initial = b"\x7fELF1234AI\x02old";
+        let new = b"\x7fELF1234AI\x02new";
+        std::fs::write(&image, initial).unwrap();
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let meta = check_image(&image).unwrap();
+        std::fs::write(&download, b"not an image").unwrap();
+        assert!(replace_image(&image, &meta, &download).is_err());
+        assert_eq!(std::fs::read(&image).unwrap(), initial);
+        std::fs::write(&download, new).unwrap();
+        replace_image(&image, &meta, &download).unwrap();
+        assert_eq!(std::fs::read(&image).unwrap(), new);
+        assert_eq!(image.metadata().unwrap().mode() & 0o777, 0o750);
+        std::fs::write(&download, initial).unwrap();
+        assert!(replace_image(&image, &meta, &download).is_err());
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        assert!(check_image(&link).is_err());
+    }
 
     #[test]
     fn selects_only_matching_platform_and_exact_manifest_asset() {

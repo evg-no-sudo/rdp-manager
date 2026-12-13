@@ -75,17 +75,22 @@ fn open_release(tag: &str) {
 fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str) {
     use crate::update_install::{self, Target};
 
-    let Target::Deb(platform) = update_install::target() else {
+    let target = update_install::target();
+    if target == Target::Manual {
         open_release(tag);
         return;
     };
     let version = tag.trim_start_matches('v');
     let dialog = adw::AlertDialog::builder()
         .heading(tr_format!("Доступна версия {version}", "Version {version} is available"))
-        .body(tr!(
+        .body(if target == Target::AppImage {
+            tr!("Клиент проверит подпись и заменит текущий файл AppImage. Имя файла и профили сохранятся.", "The app will verify the signature and replace the current AppImage, keeping the filename and profiles.")
+        } else {
+            tr!(
             "Клиент скачает и проверит пакет. Для установки может потребоваться системная авторизация.",
             "The app will download and verify the package. Installation may require system authorization."
-        ))
+            )
+        })
         .build();
     dialog.add_responses(&[
         ("close", tr!("Закрыть", "Close")),
@@ -101,7 +106,7 @@ fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str) {
         "release" => open_release(&tag),
         "install" => {
             if let Some(parent) = parent_ref.upgrade() {
-                install_update(&parent, tag.clone(), platform);
+                install_update(&parent, tag.clone(), target);
             }
         }
         _ => {}
@@ -109,13 +114,17 @@ fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str) {
     dialog.present(Some(parent));
 }
 
-fn install_update(parent: &gtk::Widget, tag: String, platform: &'static str) {
+fn install_update(parent: &gtk::Widget, tag: String, target: crate::update_install::Target) {
     let progress = adw::AlertDialog::builder()
         .heading(tr!("Установка обновления", "Installing Update"))
-        .body(tr!(
+        .body(if target == crate::update_install::Target::AppImage {
+            tr!("Скачиваем и проверяем AppImage…", "Downloading and verifying the AppImage…")
+        } else {
+            tr!(
             "Скачиваем и проверяем пакет. Когда появится системный запрос, подтвердите установку.",
             "Downloading and verifying the package. Confirm installation when the system prompts you."
-        ))
+            )
+        })
         .can_close(false)
         .build();
     progress.present(Some(parent));
@@ -123,7 +132,7 @@ fn install_update(parent: &gtk::Widget, tag: String, platform: &'static str) {
     glib::MainContext::default().spawn_local(async move {
         let install_tag = tag.clone();
         let result = gio::spawn_blocking(move || {
-            crate::update_install::install_deb(&install_tag, platform)
+            crate::update_install::install(&install_tag, target)
                 .map_err(|error| error.to_string())
         })
         .await;
@@ -198,12 +207,21 @@ pub fn check(parent: &adw::AboutDialog) {
     dialog.present(Some(parent));
 
     let weak_dialog = dialog.downgrade();
+    let about = parent.downgrade();
     glib::MainContext::default().spawn_local(async move {
         let result = request_update().await;
         let Some(dialog) = weak_dialog.upgrade() else {
             return;
         };
         match result {
+            Ok(Some(tag)) if crate::update_install::target() != crate::update_install::Target::Manual => {
+                if dialog.is_visible() {
+                    dialog.close();
+                    if let Some(parent) = about.upgrade() {
+                        offer_update(&parent, &tag);
+                    }
+                }
+            }
             Ok(Some(tag)) => {
                 let version = tag.trim_start_matches('v');
                 dialog.set_body(&tr_format!(
