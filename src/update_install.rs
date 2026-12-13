@@ -137,7 +137,21 @@ pub fn restart_command() -> InstallResult<Command> {
     if std::env::var_os("APPIMAGE").is_none() {
         return Ok(Command::new("/usr/bin/rdp-manager"));
     }
-    let mut command = Command::new(image_path()?);
+    let image = image_path()?;
+    let appdir = PathBuf::from(std::env::var_os("APPDIR").ok_or("Missing APPDIR")?);
+    appimage_restart(&image, &appdir)
+}
+
+fn appimage_restart(image: &Path, appdir: &Path) -> InstallResult<Command> {
+    let mut command = Command::new(image);
+    // The runtime consumes --appimage-extract-and-run before GTK sees argv.
+    // FUSE mounts have their own filesystem, extracted directories share
+    // their parent's device. Do not rely on /dev/fuse or a temporary prefix.
+    let dir = appdir.canonicalize()?;
+    let parent = dir.parent().ok_or("Invalid APPDIR")?;
+    if dir.metadata()?.dev() == parent.metadata()?.dev() {
+        command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
     for name in [
         "APPDIR",
         "APPIMAGE",
@@ -279,6 +293,11 @@ mod tests {
         let key = root.join("public.pem");
         let sig = root.join("SHA256SUMS.sig");
         verify_manifest(&key, &manifest, &sig).unwrap();
+        let bad_sig = work.path().join("invalid.sig");
+        let mut bytes = std::fs::read(&sig).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&bad_sig, bytes).unwrap();
+        assert!(verify_manifest(&key, &manifest, &bad_sig).is_err());
         let sums = std::fs::read_to_string(&manifest).unwrap();
         let file = format!("rdp-manager_{}_x86_64.AppImage", crate::build_version());
         let digest = manifest_digest(&sums, &file).unwrap();
@@ -295,6 +314,35 @@ mod tests {
             .status()
             .unwrap()
             .success());
+    }
+
+    #[test]
+    fn restart_preserves_extraction_without_forcing_it_for_mounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("custom name.AppImage");
+        let dir = temp.path().join("arbitrary directory");
+        std::fs::create_dir(&dir).unwrap();
+        let command = appimage_restart(&image, &dir).unwrap();
+        assert_eq!(command.get_program(), image.as_os_str());
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "APPIMAGE_EXTRACT_AND_RUN" && value == Some("1".as_ref())));
+        for name in [
+            "APPDIR",
+            "APPIMAGE",
+            "LD_LIBRARY_PATH",
+            "GSETTINGS_SCHEMA_DIR",
+            "RDP_MANAGER_ICON_PATH",
+        ] {
+            assert!(command
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_none()));
+        }
+        // procfs is a separate mount in the Linux test environment.
+        let mounted = appimage_restart(&image, Path::new("/proc")).unwrap();
+        assert!(!mounted
+            .get_envs()
+            .any(|(key, _)| key == "APPIMAGE_EXTRACT_AND_RUN"));
     }
 
     #[test]

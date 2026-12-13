@@ -28,6 +28,13 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
+            "1.0.0-rc.1",
+            tr!(
+                "После обновления AppImage сохраняет способ запуска. Если вы запустили клиент без FUSE с параметром --appimage-extract-and-run, при перезапуске он снова распакует образ.",
+                "AppImage now keeps its launch mode after updates. If you start without FUSE using --appimage-extract-and-run, the client extracts the image again on restart."
+            ),
+        ),
+        (
             "0.1.0-63",
             tr!(
                 "В меню подключений появился выбор канала обновлений. Stable предлагает только стабильные версии. Beta также включает бета-версии и кандидаты в релиз. Смена канала не понижает установленную версию.\n\nПри отказе RD Gateway клиент подсказывает, что проверить — разрешение на вход через шлюз или доступ к конкретному серверу. Если стандартный аудиосервер недоступен, сеанс можно открыть без звука.",
