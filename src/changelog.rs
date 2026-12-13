@@ -28,6 +28,10 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
+            tr!("В разработке", "Unreleased"),
+            tr!("Добавили установку проверенных обновлений AppImage с перезапуском. Улучшили восстановление прямых подключений после перезагрузки сервера и пояснения к ошибкам. Ограничили число повторных попыток при нестабильной связи.", "Added verified AppImage updates with restart. Improved recovery after server reboots for direct connections and clarified connection errors. Limited retries on unstable connections."),
+        ),
+        (
             "0.1.0-61",
             tr!("В дополнительных настройках профиля появился режим совместимости с Windows Server 2003 без TLS и NLA. По умолчанию он выключен.\n\nКлиент передаёт серверу масштаб экрана при подключении. В режиме автоматического разрешения размер и масштаб обновляются при переносе окна между мониторами.", "Advanced profile settings now include an opt-in Windows Server 2003 compatibility mode without TLS or NLA.\n\nThe client sends the display scale when connecting. In automatic resolution mode, the size and scale update when moving the window between monitors."),
         ),

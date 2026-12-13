@@ -214,7 +214,7 @@ int main(int argc,char** argv){
                 fprintf(log,"FRAME_END\n");fflush(log);
                 if(!peer->context->update->SurfaceFrameMarker(peer->context,&end))break;
                 fixture.end_at=0;
-                if(attempt==9){shutdown(fd,SHUT_RDWR);break;}
+                if(attempt==9||attempt==10){shutdown(fd,SHUT_RDWR);break;}
             }
         }
         if (clip) cliprdr_server_context_free(clip);

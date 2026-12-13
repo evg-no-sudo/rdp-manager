@@ -521,6 +521,80 @@ unsafe extern "C" fn certificate_callback(
     .unwrap_or(0)
 }
 
+const RPC_INITIATED_DISCONNECT: u32 = 0x10001;
+const LOGOFF_BY_USER: u32 = 0x1000c;
+
+// A clean reboot can look like an administrator disconnect on Windows or
+// a user logoff on xrdp. Never send credentials on a probe. An available
+// listener, ambiguous DNS or a gateway means we respect the disconnect.
+fn server_went_offline(config: &Config, control: &Control) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    if !config.gateway_host.is_empty() || control.is_stopped() {
+        return false;
+    }
+    let Ok(mut addresses) = (config.host.as_str(), config.port).to_socket_addrs() else {
+        return false;
+    };
+    let Some(address) = addresses.next() else {
+        return false;
+    };
+    if addresses.next().is_some() {
+        return false;
+    }
+    for _ in 0..2 {
+        for _ in 0..10 {
+            if control.is_stopped() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if control.is_stopped()
+            || !matches!(
+                TcpStream::connect_timeout(&address, Duration::from_millis(600)),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut)
+            )
+        {
+            return false;
+        }
+    }
+    !control.is_stopped()
+}
+
+fn connection_error(code: u32, name: &str) -> String {
+    let stage = match code {
+        0x20004 | 0x20005 => tr!(
+            "Не удалось определить адрес сервера",
+            "Could not resolve the server address"
+        ),
+        0x20006 | 0x2000d => tr!(
+            "Сервер недоступен или соединение прервано",
+            "Server unreachable or connection interrupted"
+        ),
+        0x20008 => tr!(
+            "Ошибка TLS. Проверьте сертификат сервера",
+            "TLS failed. Check the server certificate"
+        ),
+        0x2000c => tr!(
+            "Не удалось согласовать режим безопасности RDP",
+            "RDP security negotiation failed"
+        ),
+        0x20009 | 0x20014 | 0x20015 => tr!(
+            "Ошибка входа. Проверьте имя пользователя, домен и пароль",
+            "Sign-in failed. Check username, domain and password"
+        ),
+        0x2000e | 0x20013 => tr!("Требуется смена пароля", "Password change required"),
+        0x20012 => tr!("Учётная запись отключена", "Account disabled"),
+        0x20018 => tr!("Учётная запись заблокирована", "Account locked"),
+        0x2000a | 0x20016 => tr!("Нет прав на подключение", "Access denied"),
+        0x20003 => tr!(
+            "Ошибка инициализации сеанса RDP",
+            "RDP session initialization failed"
+        ),
+        _ => tr!("Не удалось подключиться", "Connection failed"),
+    };
+    format!("{stage} — {name} (0x{code:08X})")
+}
+
 pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> {
     let (tx, input) = mpsc::sync_channel(1024);
     let (events, rx) = mpsc::channel();
@@ -538,6 +612,10 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
     std::thread::Builder::new()
         .name("rdp-session".into())
         .spawn(move || {
+            #[cfg(target_env = "gnu")]
+            static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            #[cfg(target_env = "gnu")]
+            ACTIVE.fetch_add(1, Ordering::Relaxed);
             let mut callbacks = Box::new(Callbacks {
                 control: worker.clone(),
                 events: events.clone(),
@@ -546,7 +624,7 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
             let mut attempt = 0;
             let delays = [2, 4, 8, 15, 30, 30, 30, 30];
             let result = loop {
-                let mut connected = false;
+                let mut connected = None;
                 let mut retryable = false;
                 let result = run(
                     &mut config,
@@ -556,8 +634,17 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
                     &mut connected,
                     &mut retryable,
                 );
-                if connected {
-                    attempt = 0;
+                if let Some(since) = connected {
+                    // A server repeatedly dropping us after login must not reset the budget.
+                    if since.elapsed() >= Duration::from_secs(30) {
+                        attempt = 0;
+                    }
+                    if matches!(result, Ok(RPC_INITIATED_DISCONNECT | LOGOFF_BY_USER)) {
+                        retryable = server_went_offline(&config, &worker);
+                        if !retryable && matches!(result, Ok(LOGOFF_BY_USER)) {
+                            break Ok(0);
+                        }
+                    }
                 } else if attempt == 0 {
                     break result;
                 }
@@ -614,6 +701,18 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
                     Err(error) => (error.code, error.message),
                 }
             };
+            // FreeRDP has released its decoder buffers. Return unused glibc
+            // arena pages only after the last session, never on a frame or retry.
+            #[cfg(target_env = "gnu")]
+            if ACTIVE.fetch_sub(1, Ordering::Relaxed) == 1 {
+                extern "C" {
+                    fn malloc_trim(pad: usize) -> c_int;
+                }
+                // SAFETY: glibc malloc_trim is thread-safe and takes no pointers.
+                unsafe {
+                    malloc_trim(0);
+                }
+            }
             let _ = events.send(Event::Ended {
                 code,
                 message,
@@ -648,7 +747,7 @@ fn run(
     control: &Control,
     input: &Receiver<Input>,
     callbacks: &mut Callbacks,
-    was_connected: &mut bool,
+    was_connected: &mut Option<std::time::Instant>,
     retryable: &mut bool,
 ) -> Result<u32, RunFailure> {
     static INITIALIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -675,16 +774,29 @@ fn run(
             "The password contains an invalid character."
         )
     })?;
-    let (domain_name, user_name) = config.gateway_username.split_once('\\')
+    let (domain_name, user_name) = config
+        .gateway_username
+        .split_once('\\')
         .unwrap_or(("", config.gateway_username.as_str()));
     let gateway_user = CString::new(user_name)
         .map_err(|_| tr!("Некорректный логин шлюза.", "Invalid gateway username."))?;
     let gateway_domain = CString::new(domain_name)
         .map_err(|_| tr!("Некорректный домен шлюза.", "Invalid gateway domain."))?;
-    let gateway_password = Zeroizing::new(config.gateway_password.as_bytes().iter().copied()
-        .chain(std::iter::once(0)).collect::<Vec<_>>());
+    let gateway_password = Zeroizing::new(
+        config
+            .gateway_password
+            .as_bytes()
+            .iter()
+            .copied()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>(),
+    );
     if gateway_password[..gateway_password.len() - 1].contains(&0) {
-        return Err(tr!("Пароль шлюза содержит недопустимый символ.", "The gateway password contains an invalid character.").into());
+        return Err(tr!(
+            "Пароль шлюза содержит недопустимый символ.",
+            "The gateway password contains an invalid character."
+        )
+        .into());
     }
     let native = unsafe {
         rdp_manager_new(
@@ -741,7 +853,7 @@ fn run(
         rdp_manager_clipboard_receive_files(native, clipboard_files_callback);
         rdp_manager_connect(native)
     } != 0;
-    *was_connected = connected;
+    *was_connected = connected.then(std::time::Instant::now);
     if connected {
         let _ = callbacks.events.send(Event::Connected);
         let trace = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
@@ -861,7 +973,10 @@ fn run(
         rdp_manager_free(native);
     }
     if !connected && !control.stopped.load(Ordering::Acquire) {
-        return Err(RunFailure{code,message:tr_format!("Не удалось подключиться: {name} (0x{code:08X}). Проверьте сервер, сертификат и учётные данные.", "Connection failed: {name} (0x{code:08X}). Check the server, certificate and credentials.")});
+        return Err(RunFailure {
+            code,
+            message: connection_error(code, &name),
+        });
     }
     Ok(code)
 }
@@ -965,19 +1080,17 @@ mod tests {
         assert_eq!(Input::scan(0x11d, false, false).flags, 0x8100);
     }
     #[test]
-    #[ignore = "Run scripts/test-rdp.sh: synthetic loopback RDP peer, no desktop capture"]
-    fn rdp_live_certificate_frame_input_and_cancellation() {
-        let root = std::path::PathBuf::from(
-            std::env::var("RDP_MANAGER_NATIVE_FIXTURE").expect("Use scripts/test-rdp.sh"),
+    fn failure_diagnostics_preserve_protocol_details() {
+        let tls = connection_error(0x20008, "ERRCONNECT_TLS_CONNECT_FAILED");
+        assert!(tls.contains("TLS") && tls.contains("ERRCONNECT_TLS_CONNECT_FAILED (0x00020008)"));
+        assert_ne!(
+            connection_error(0x20005, "dns").split('—').next(),
+            connection_error(0x20009, "auth").split('—').next()
         );
-        assert!(root
-            .to_string_lossy()
-            .starts_with("/tmp/rdp-manager-native."));
-        let port = std::env::var("RDP_MANAGER_NATIVE_PORT")
-            .unwrap()
-            .parse()
-            .unwrap();
-        let config = || Config {
+    }
+
+    fn fixture_config(port: u16) -> Config {
+        Config {
             host: "127.0.0.1".into(),
             port,
             username: "fixture".into(),
@@ -999,7 +1112,85 @@ mod tests {
             auto_resize: false,
             keyboard_layout: 0x419,
             quality: 0,
-        };
+        }
+    }
+
+    #[test]
+    #[ignore = "Run RDP_STRESS=1 sh scripts/test-rdp.sh"]
+    fn concurrent_sessions() {
+        let ports = std::env::var("RDP_TEST_PORTS").unwrap();
+        let ports: Vec<u16> = ports.split(',').map(|s| s.parse().unwrap()).collect();
+        assert_eq!(ports.len(), 15);
+        for round in 1..=5 {
+            let sessions: Vec<_> = ports
+                .iter()
+                .map(|&port| start(fixture_config(port)).unwrap())
+                .collect();
+            let limit = std::time::Instant::now() + Duration::from_secs(12);
+            let mut painted = vec![false; sessions.len()];
+            while painted.contains(&false) {
+                for (i, (ctrl, rx)) in sessions.iter().enumerate() {
+                    for event in rx.try_iter() {
+                        match event {
+                            Event::Certificate(cert, tx) => {
+                                assert!(!cert.changed);
+                                tx.send(CertificateDecision::Session).unwrap();
+                            }
+                            Event::Reconnecting { .. } | Event::Ended { .. } => {
+                                panic!("Lost session {i}")
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(frame) = ctrl.take_frame() {
+                        assert_eq!((frame.width, frame.height), (640, 480));
+                        painted[i] = true;
+                    }
+                }
+                assert!(std::time::Instant::now() < limit, "Frames: {painted:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for (ctrl, _) in &sessions {
+                ctrl.stop();
+            }
+            for (_, rx) in sessions {
+                loop {
+                    match rx.recv_timeout(Duration::from_secs(4)).unwrap() {
+                        Event::Ended {
+                            cancelled: true, ..
+                        } => break,
+                        Event::Ended { .. } | Event::Reconnecting { .. } => {
+                            panic!("Unexpected disconnect")
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let rss = status
+                .lines()
+                .find(|line| line.starts_with("VmRSS:"))
+                .unwrap();
+            let fds = std::fs::read_dir("/proc/self/fd").unwrap().count();
+            eprintln!("round {round}: 15 sessions, {rss}, fds={fds}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Run scripts/test-rdp.sh: synthetic loopback RDP peer, no desktop capture"]
+    fn rdp_live_certificate_frame_input_and_cancellation() {
+        let root = std::path::PathBuf::from(
+            std::env::var("RDP_MANAGER_NATIVE_FIXTURE").expect("Use scripts/test-rdp.sh"),
+        );
+        assert!(root
+            .to_string_lossy()
+            .starts_with("/tmp/rdp-manager-native."));
+        let port = std::env::var("RDP_MANAGER_NATIVE_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let config = || fixture_config(port);
         let (control, events) = start(config()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut prompted = false;
@@ -1017,7 +1208,18 @@ mod tests {
             }
         }
         assert!(prompted);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut probe = fixture_config(listener.local_addr().unwrap().port());
+        assert!(!server_went_offline(&probe, &control));
+        listener.set_nonblocking(true).unwrap();
+        drop(listener.accept().unwrap());
+        probe.gateway_host = "gateway.test".into();
+        assert!(!server_went_offline(&probe, &control));
+        assert!(listener.accept().is_err());
         control.stop();
+        probe.gateway_host.clear();
+        assert!(!server_went_offline(&probe, &control));
+        assert!(listener.accept().is_err());
         let mut bad = config();
         bad.password = Zeroizing::new("wrong-password".into());
         let (bad_control, bad_events) = start(bad).unwrap();
@@ -1266,7 +1468,10 @@ mod tests {
                 .lines()
                 .any(|line| line == expected)
             {
-                assert!(std::time::Instant::now() < deadline, "Missing server layout {expected}");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Missing server layout {expected}"
+                );
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -1292,7 +1497,23 @@ mod tests {
             }
         }
         assert!(retry_seen, "No reconnect event after losing the transport");
+        // The recovered peer immediately drops again. A short-lived session must not
+        // reset the retry budget. Cancelling backoff must not start another handshake.
+        loop {
+            match events.recv_timeout(Duration::from_secs(3)).unwrap() {
+                Event::Reconnecting { attempt: 2, .. } => break,
+                Event::Clipboard(_) | Event::ClipboardFiles(_) => continue,
+                _ => panic!("Expected a second retry"),
+            }
+        }
         control.stop();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Event::Ended {
+                cancelled: true,
+                ..
+            }
+        ));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stalled_port = listener.local_addr().unwrap().port();
         let (accepted, wait) = mpsc::channel();

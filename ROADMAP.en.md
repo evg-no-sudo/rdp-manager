@@ -4,7 +4,7 @@
 
 ## Linux priorities
 
-1. **Stable release.** Test RD Gateway with shared and separate credentials and verify certificate replacement for the gateway and the target server. Exercise automatic reconnect after a network interruption or server restart and verify cancellation. Report which stage failed when a connection cannot be established.
+1. **Stable release.** Direct sessions recovered after a Windows 11 network interruption and after Windows 11 and Debian 12/xrdp reboots. Cancellation was tested on a local fixture. Next, test shared and separate credentials on a live RD Gateway, gateway and server certificate rotation, reconnection and gateway error reporting.
 2. **Profile sync.** Start with Nextcloud/WebDAV. Add on-demand two-way sync, followed by optional startup and background sync. Sync groups and connection settings, including RD Gateway and audio, with explicit conflict resolution and deletion propagation. Keep manual exchange backward compatible. Extend the same mechanism to folders and SFTP, then assess SMB. Passwords and keys stay on each device. [Sync requirements](docs/SYNC.md)
 3. **File transfers and performance.** Show progress, speed, result and cancellation per transfer. Benchmark Windows RDS and xrdp transfers in both directions. Verify hardware decoding on Intel, AMD and NVIDIA, input latency, and multi-monitor fullscreen. [Performance plan](docs/PERFORMANCE.md)
 4. **Devices and sign-in.** Expand coverage of existing PC/SC and CUPS redirection on Windows RDS and xrdp. Test token reinsertion and print a test page. Track direct USB redirection and optional ticket-based Kerberos SSO without joining the computer to the domain as separate tasks.

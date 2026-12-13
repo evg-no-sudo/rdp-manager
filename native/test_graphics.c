@@ -13,6 +13,14 @@ static int capture(void* opaque,const uint8_t* data,uint32_t w,uint32_t h,uint32
 static int cert(void* a,int b,const char* c,uint16_t d,const char* e,const char* f,const char* g,const char* h,const char* i){
     (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;return 1;
 }
+static int gateway_cert(void* decision, int changed, const char* host, uint16_t port,
+                        const char* common, const char* subject, const char* issuer,
+                        const char* hash, const char* old_hash) {
+    (void)common; (void)subject; (void)issuer;
+    assert(changed && !strcmp(host, "gateway.test") && port == 8443);
+    assert(!strcmp(hash, "new") && !strcmp(old_hash, "old"));
+    return *(int*)decision;
+}
 static void clipboard(void* opaque,const char* text){Probe* p=opaque;snprintf(p->clipboard,sizeof(p->clipboard),"%s",text);}
 static UINT clip_caps(CliprdrClientContext* ctx,const CLIPRDR_CAPABILITIES* caps){(void)ctx;assert(caps->cCapabilitiesSets==1);return CHANNEL_RC_OK;}
 static UINT clip_list(CliprdrClientContext* ctx,const CLIPRDR_FORMAT_LIST* list){Probe* p=((RdpBridge*)ctx->custom)->opaque;p->formats=list->numFormats;return CHANNEL_RC_OK;}
@@ -36,6 +44,33 @@ int main(int argc,char** argv){
     assert(argc==2 || (argc==3 && strcmp(argv[2],"clipboard")==0));
     assert(rdp_manager_initialize());
     Probe probe={.expected=0x11,.busy=argc==3};
+    for (int separate = 0; separate <= 1; ++separate) {
+        RdpBridge* gw = rdp_manager_new("desktop.test",3389,"fixture","desktop-pass","LOCAL","",
+            0,1,0,0,0,"gateway.test",8443,separate ? "other" : "",separate ? "ORG" : "",
+            separate ? "proxy-pass" : "",640,480,100,0x419,3,&probe,capture,cert,clipboard);
+        assert(gw);
+        rdpSettings* s = gw->instance->context->settings;
+        assert(freerdp_settings_get_bool(s, FreeRDP_GatewayEnabled));
+        assert(freerdp_settings_get_bool(s, FreeRDP_GatewayUseSameCredentials) == !separate);
+        assert(freerdp_settings_get_uint32(s, FreeRDP_GatewayPort) == 8443);
+        assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayHostname),"gateway.test") == 0);
+        assert(strcmp(freerdp_settings_get_string(s, FreeRDP_Username),"fixture") == 0);
+        if (separate) {
+            assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayUsername),"other") == 0);
+            assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayDomain),"ORG") == 0);
+            assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayPassword),"proxy-pass") == 0);
+        }
+        int decision;
+        gw->opaque = &decision;
+        gw->certificate = gateway_cert;
+        for (decision = 0; decision <= 2; ++decision) {
+            DWORD result = gw->instance->VerifyChangedCertificateEx(gw->instance,
+                "gateway.test",8443,"","","","new","","","old",VERIFY_CERT_FLAG_GATEWAY);
+            assert(result == (decision == 2));
+        }
+        gw->opaque = &probe;
+        rdp_manager_free(gw);
+    }
     RdpBridge* bridge=rdp_manager_new("127.0.0.1",(uint16_t)atoi(argv[1]),"fixture","fixture-password","","",0,1,0,0,0,"",443,"","","",640,480,100,0x419,3,&probe,capture,cert,clipboard);
     assert(bridge);
     rdpSettings* defaults = bridge->instance->context->settings;

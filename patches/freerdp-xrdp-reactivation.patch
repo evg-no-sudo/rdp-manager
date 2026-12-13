@@ -1,0 +1,19 @@
+--- a/libfreerdp/core/rdp.c
++++ b/libfreerdp/core/rdp.c
+@@ -1262,6 +1262,16 @@
+ 	switch (type)
+ 	{
+ 		case DATA_PDU_TYPE_UPDATE:
++			/* xrdp 0.9 may flush old display data after Deactivate All, before
++			 * the new desktop is synchronized. Discard only this bounded PDU
++			 * after bulk decompression, never decode it on the new surface. */
++			if (rdp->was_deactivated &&
++			    (rdp_get_state(rdp) == CONNECTION_STATE_FINALIZATION_CLIENT_SYNC))
++			{
++				WLog_Print(rdp->log, WLOG_WARN, "Discarding stale update during reactivation");
++				Stream_Seek(cs, Stream_GetRemainingLength(cs));
++				break;
++			}
+ 			if (!update_recv(rdp->update, cs))
+ 			{
+ 				WLog_Print(rdp->log, WLOG_ERROR, "DATA_PDU_TYPE_UPDATE - update_recv() failed");

@@ -56,3 +56,39 @@ if ! XDG_CONFIG_HOME="$fixture/clipboard-config" timeout 12s "$fixture/test-grap
 fi
 grep -Fx CLIPBOARD_CLIENT_TO_SERVER_OK "$fixture/clipboard-events.log"
 grep -Fx CLIPBOARD_SERVER_TO_CLIENT_OK "$fixture/clipboard-client.log"
+
+# A separate process per synthetic desktop, all clients in one Rust process.
+if [ "${RDP_STRESS:-0}" = 1 ]; then
+    python3 - "$fixture" <<'PY'
+import os, pathlib, socket, subprocess, sys, time
+root = pathlib.Path(sys.argv[1])
+peers, ports = [], []
+try:
+    for index in range(15):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        ready = root / f"ready-{index}"
+        with (root / f"peer-{index}.log").open("w") as log:
+            peer = subprocess.Popen([root / "server", port, root / "cert.pem", root / "key.pem",
+                root / f"input-{index}", ready, root / "changed-cert.pem", root / "changed-key.pem"],
+                stdout=log, stderr=subprocess.STDOUT)
+        peers.append(peer)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        else:
+            raise RuntimeError(f"Peer {index} did not start")
+        ports.append(port)
+    os.environ["RDP_TEST_PORTS"] = ",".join(ports)
+    os.environ["WLOG_LEVEL"] = "OFF"
+    subprocess.run(["cargo", "test", "--locked", "--offline", "concurrent_sessions",
+                    "--", "--ignored", "--nocapture"], check=True, timeout=120)
+finally:
+    for peer in peers:
+        peer.terminate()
+    for peer in peers:
+        peer.wait()
+PY
+fi

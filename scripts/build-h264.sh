@@ -27,8 +27,9 @@ fi
 git -C "$source_dir" -c advice.detachedHead=false checkout --detach "$revision"
 [ "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" ]
 patch="$root/patches/freerdp-clipboard-mounts.patch"
-git -C "$source_dir" apply "$patch"
-trap 'git -C "$source_dir" apply -R "$patch"' EXIT
+resize_patch="$root/patches/freerdp-xrdp-reactivation.patch"
+git -C "$source_dir" apply "$patch" "$resize_patch"
+trap 'git -C "$source_dir" apply -R "$patch" "$resize_patch"' EXIT
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
     -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH='$ORIGIN' \
