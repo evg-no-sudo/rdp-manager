@@ -72,7 +72,8 @@ try:
         with (root / f"peer-{index}.log").open("w") as log:
             peer = subprocess.Popen([root / "server", port, root / "cert.pem", root / "key.pem",
                 root / f"input-{index}", ready, root / "changed-cert.pem", root / "changed-key.pem"],
-                stdout=log, stderr=subprocess.STDOUT)
+                stdout=log, stderr=subprocess.STDOUT,
+                env={**os.environ, "RDP_MANAGER_TEST_STRESS": "1"})
         peers.append(peer)
         for _ in range(200):
             if ready.exists():
@@ -84,7 +85,7 @@ try:
     os.environ["RDP_TEST_PORTS"] = ",".join(ports)
     os.environ["WLOG_LEVEL"] = "OFF"
     subprocess.run(["cargo", "test", "--locked", "--offline", "concurrent_sessions",
-                    "--", "--ignored", "--nocapture"], check=True, timeout=120)
+                    "--", "--ignored", "--nocapture"], check=True, timeout=180)
 finally:
     for peer in peers:
         peer.terminate()

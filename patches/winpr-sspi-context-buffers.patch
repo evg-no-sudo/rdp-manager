@@ -1,0 +1,160 @@
+--- a/winpr/libwinpr/sspi/sspi_winpr.c
++++ b/winpr/libwinpr/sspi/sspi_winpr.c
+@@ -18,6 +18,8 @@
+  * limitations under the License.
+  */
+ 
++#include <pthread.h>
++
+ #include <winpr/config.h>
+ #include <winpr/assert.h>
+ #include <winpr/windows.h>
+@@ -95,6 +97,7 @@
+ 	CONTEXT_BUFFER_ALLOC_ENTRY* entries;
+ } CONTEXT_BUFFER_ALLOC_TABLE;
+ 
++static pthread_mutex_t contextBufferLock = PTHREAD_MUTEX_INITIALIZER;
+ static CONTEXT_BUFFER_ALLOC_TABLE ContextBufferAllocTable = WINPR_C_ARRAY_INIT;
+ 
+ static int sspi_ContextBufferAllocTableNew(void)
+@@ -114,26 +117,18 @@
+ 
+ static int sspi_ContextBufferAllocTableGrow(void)
+ {
+-	size_t size = 0;
+-	CONTEXT_BUFFER_ALLOC_ENTRY* entries = nullptr;
+-	ContextBufferAllocTable.cEntries = 0;
+-	ContextBufferAllocTable.cMaxEntries *= 2;
+-	size = sizeof(CONTEXT_BUFFER_ALLOC_ENTRY) * ContextBufferAllocTable.cMaxEntries;
+-
+-	if (!size)
++	const UINT32 oldMax = ContextBufferAllocTable.cMaxEntries;
++	if (oldMax == 0 || oldMax > UINT32_MAX / 2 ||
++	    oldMax > SIZE_MAX / sizeof(CONTEXT_BUFFER_ALLOC_ENTRY) / 2)
+ 		return -1;
+-
+-	entries = (CONTEXT_BUFFER_ALLOC_ENTRY*)realloc(ContextBufferAllocTable.entries, size);
+-
++	const UINT32 newMax = oldMax * 2;
++	CONTEXT_BUFFER_ALLOC_ENTRY* entries =
++	    realloc(ContextBufferAllocTable.entries, sizeof(*entries) * newMax);
+ 	if (!entries)
+-	{
+-		free(ContextBufferAllocTable.entries);
+ 		return -1;
+-	}
+-
++	ZeroMemory(entries + oldMax, sizeof(*entries) * oldMax);
+ 	ContextBufferAllocTable.entries = entries;
+-	ZeroMemory((void*)&ContextBufferAllocTable.entries[ContextBufferAllocTable.cMaxEntries / 2],
+-	           size / 2);
++	ContextBufferAllocTable.cMaxEntries = newMax;
+ 	return 1;
+ }
+ 
+@@ -151,30 +146,25 @@
+ void* sspi_ContextBufferAlloc(UINT32 allocatorIndex, size_t size)
+ {
+ 	void* contextBuffer = nullptr;
+-
+-	for (UINT32 index = 0; index < ContextBufferAllocTable.cMaxEntries; index++)
++	pthread_mutex_lock(&contextBufferLock);
++	UINT32 index = 0;
++	for (; index < ContextBufferAllocTable.cMaxEntries; index++)
+ 	{
+ 		if (!ContextBufferAllocTable.entries[index].contextBuffer)
+-		{
+-			contextBuffer = calloc(1, size);
+-
+-			if (!contextBuffer)
+-				return nullptr;
+-
++			break;
++	}
++	if ((index < ContextBufferAllocTable.cMaxEntries) || (sspi_ContextBufferAllocTableGrow() > 0))
++	{
++		contextBuffer = calloc(1, size);
++		if (contextBuffer)
++		{
+ 			ContextBufferAllocTable.cEntries++;
+ 			ContextBufferAllocTable.entries[index].contextBuffer = contextBuffer;
+ 			ContextBufferAllocTable.entries[index].allocatorIndex = allocatorIndex;
+-			return ContextBufferAllocTable.entries[index].contextBuffer;
+-		}
+-	}
+-
+-	/* no available entry was found, the table needs to be grown */
+-
+-	if (sspi_ContextBufferAllocTableGrow() < 0)
+-		return nullptr;
+-
+-	/* the next call to sspi_ContextBufferAlloc() should now succeed */
+-	return sspi_ContextBufferAlloc(allocatorIndex, size);
++		}
++	}
++	pthread_mutex_unlock(&contextBufferLock);
++	return contextBuffer;
+ }
+ 
+ SSPI_CREDENTIALS* sspi_CredentialsNew(void)
+@@ -1017,7 +1007,9 @@
+ 
+ void sspi_GlobalFinish(void)
+ {
++	pthread_mutex_lock(&contextBufferLock);
+ 	sspi_ContextBufferAllocTableFree();
++	pthread_mutex_unlock(&contextBufferLock);
+ }
+ 
+ static const SecurityFunctionTableA* sspi_GetSecurityFunctionTableAByNameA(const SEC_CHAR* Name)
+@@ -1080,31 +1072,34 @@
+ 
+ void sspi_ContextBufferFree(void* contextBuffer)
+ {
++	if (!contextBuffer)
++		return;
++
+ 	UINT32 allocatorIndex = 0;
+-
++	pthread_mutex_lock(&contextBufferLock);
+ 	for (size_t index = 0; index < ContextBufferAllocTable.cMaxEntries; index++)
+ 	{
+ 		if (contextBuffer == ContextBufferAllocTable.entries[index].contextBuffer)
+ 		{
+-			contextBuffer = ContextBufferAllocTable.entries[index].contextBuffer;
+ 			allocatorIndex = ContextBufferAllocTable.entries[index].allocatorIndex;
+ 			ContextBufferAllocTable.cEntries--;
+ 			ContextBufferAllocTable.entries[index].allocatorIndex = 0;
+ 			ContextBufferAllocTable.entries[index].contextBuffer = nullptr;
+-
+-			switch (allocatorIndex)
+-			{
+-				case EnumerateSecurityPackagesIndex:
+-					FreeContextBuffer_EnumerateSecurityPackages(contextBuffer);
+-					break;
+-
+-				case QuerySecurityPackageInfoIndex:
+-					FreeContextBuffer_QuerySecurityPackageInfo(contextBuffer);
+-					break;
+-				default:
+-					break;
+-			}
+-		}
++			break;
++		}
++	}
++	pthread_mutex_unlock(&contextBufferLock);
++
++	switch (allocatorIndex)
++	{
++		case EnumerateSecurityPackagesIndex:
++			FreeContextBuffer_EnumerateSecurityPackages(contextBuffer);
++			break;
++		case QuerySecurityPackageInfoIndex:
++			FreeContextBuffer_QuerySecurityPackageInfo(contextBuffer);
++			break;
++		default:
++			break;
+ 	}
+ }
+ 

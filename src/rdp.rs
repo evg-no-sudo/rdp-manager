@@ -162,6 +162,7 @@ pub struct Certificate {
     pub fingerprint: String,
     pub old_fingerprint: String,
     pub changed: bool,
+    pub gateway: bool,
 }
 pub enum CertificateDecision {
     Reject,
@@ -473,7 +474,7 @@ unsafe fn text(pointer: *const c_char) -> String {
 }
 unsafe extern "C" fn certificate_callback(
     opaque: *mut c_void,
-    changed: c_int,
+    flags: c_int,
     host: *const c_char,
     port: u16,
     common: *const c_char,
@@ -496,7 +497,9 @@ unsafe extern "C" fn certificate_callback(
                 issuer: text(issuer),
                 fingerprint: text(fingerprint),
                 old_fingerprint: text(old),
-                changed: changed != 0,
+                // RDP_CERT_CHANGED and RDP_CERT_GATEWAY from rdp_bridge.h.
+                changed: flags & 1 != 0,
+                gateway: flags & 2 != 0,
             }
         };
         let (tx, rx) = mpsc::channel();
@@ -1121,7 +1124,11 @@ mod tests {
         let ports = std::env::var("RDP_TEST_PORTS").unwrap();
         let ports: Vec<u16> = ports.split(',').map(|s| s.parse().unwrap()).collect();
         assert_eq!(ports.len(), 15);
-        for round in 1..=5 {
+        let rounds = std::env::var("RDP_STRESS_ROUNDS").map_or(5, |value| {
+            value.parse::<u32>().expect("Invalid RDP_STRESS_ROUNDS")
+        });
+        assert!(rounds > 0);
+        for round in 1..=rounds {
             let sessions: Vec<_> = ports
                 .iter()
                 .map(|&port| start(fixture_config(port)).unwrap())

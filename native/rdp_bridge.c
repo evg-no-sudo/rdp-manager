@@ -898,7 +898,8 @@ static DWORD verify_certificate(freerdp* instance, const char* host, UINT16 port
     RdpBridge* bridge = bridge_of(instance->context);
     char* hash = fingerprint(data, flags);
     if (!hash) return 0;
-    const int accepted = bridge->certificate(bridge->opaque, 0, host, port, common, subject, issuer, hash, "");
+    const int kind = (flags & VERIFY_CERT_FLAG_GATEWAY) ? RDP_CERT_GATEWAY : 0;
+    const int accepted = bridge->certificate(bridge->opaque, kind, host, port, common, subject, issuer, hash, "");
     free(hash);
     return accepted == 2 ? 1 : (accepted == 1 ? 2 : 0); /* FreeRDP: 1 save host/port trust, 2 session-only */
 }
@@ -909,8 +910,9 @@ static DWORD verify_changed_certificate(freerdp* instance, const char* host, UIN
     RdpBridge* bridge = bridge_of(instance->context);
     char* hash = fingerprint(data, flags);
     char* old_hash = fingerprint(old_data, flags);
+    const int kind = (flags & VERIFY_CERT_FLAG_GATEWAY) ? RDP_CERT_GATEWAY : 0;
     const int accepted = hash && old_hash
-        ? bridge->certificate(bridge->opaque, 1, host, port, common, subject, issuer, hash, old_hash)
+        ? bridge->certificate(bridge->opaque, kind | RDP_CERT_CHANGED, host, port, common, subject, issuer, hash, old_hash)
         : 0;
     free(hash); free(old_hash);
     return accepted == 2 ? 1 : 0; /* Replace saved trust only on explicit approval. */
@@ -965,11 +967,11 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
         SET_STRING(FreeRDP_GatewayHostname, gateway_host);
         SET_UINT(FreeRDP_GatewayPort, gateway_port);
         SET_BOOL(FreeRDP_GatewayUseSameCredentials, !*gateway_user);
-        if (*gateway_user) {
-            SET_STRING(FreeRDP_GatewayUsername, gateway_user);
-            SET_STRING(FreeRDP_GatewayDomain, gateway_domain);
-            SET_STRING(FreeRDP_GatewayPassword, gateway_password);
-        }
+        /* RDG authenticates before the desktop. FreeRDP checks these fields
+         * before syncing credentials and we have no interactive auth callback. */
+        SET_STRING(FreeRDP_GatewayUsername, *gateway_user ? gateway_user : user);
+        SET_STRING(FreeRDP_GatewayDomain, *gateway_user ? gateway_domain : domain);
+        SET_STRING(FreeRDP_GatewayPassword, *gateway_user ? gateway_password : password);
         if (!freerdp_set_gateway_usage_method(settings, TSC_PROXY_MODE_DIRECT)) goto fail;
     }
     SET_UINT(FreeRDP_DesktopWidth, width);

@@ -918,7 +918,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     let session_clipboard = clipboard.clone();
     let clipboard_sender = std::sync::Arc::downgrade(&control);
     let expected_on_connect = expected_remote_text.clone();
-    let rejected_certificate_change = Rc::new(Cell::new(false));
+    let rejected_certificate_change = Rc::new(Cell::new(None));
     let frame_control = control.clone();
     let trace_graphics = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
     let shown = Cell::new(0u64);
@@ -1145,9 +1145,18 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     }
                 }
                 Event::Certificate(cert, reply) => {
+                    let gateway = cert.gateway;
                     if cert.changed {
+                        let title = if gateway {
+                            tr!(
+                                "Сертификат RD Gateway изменился",
+                                "RD Gateway Certificate Changed"
+                            )
+                        } else {
+                            tr!("Сертификат сервера изменился", "Server Certificate Changed")
+                        };
                         let alert = adw::AlertDialog::builder()
-                            .heading(tr!("Сертификат сервера изменился", "Server Certificate Changed"))
+                            .heading(title)
                             .body(tr_format!(
                                 "{}:{}\nПредыдущий отпечаток: {}\nНовый отпечаток: {}\n\nСверьте новый отпечаток с администратором перед заменой. Доверие к предыдущему сертификату будет заменено.",
                                 "{}:{}\nPrevious fingerprint: {}\nNew fingerprint: {}\n\nVerify the new fingerprint with your administrator before replacing the previously trusted certificate.",
@@ -1173,7 +1182,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                         let rejected = rejected_certificate_change.clone();
                         alert.connect_response(None, move |_, response| {
                             let replace = response == "replace";
-                            rejected.set(!replace);
+                            rejected.set((!replace).then_some(gateway));
                             let _ = reply.send(if replace {
                                 CertificateDecision::Remember
                             } else {
@@ -1183,7 +1192,18 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                         pending_certificate.replace(Some(alert.clone()));
                         alert.present(Some(&root));
                     } else {
-                        let alert=adw::AlertDialog::builder().heading(tr!("Проверьте сертификат RDP-сервера", "Verify the RDP Server Certificate"))
+                        let title = if gateway {
+                            tr!(
+                                "Проверьте сертификат RD Gateway",
+                                "Verify the RD Gateway Certificate"
+                            )
+                        } else {
+                            tr!(
+                                "Проверьте сертификат RDP-сервера",
+                                "Verify the RDP Server Certificate"
+                            )
+                        };
+                        let alert = adw::AlertDialog::builder().heading(title)
                         .body(tr_format!("{}:{}\nИмя: {}\nСубъект: {}\nИздатель: {}\nSHA256: {}\n\nСверьте отпечаток с администратором. Разрешить подключение?", "{}:{}\nName: {}\nSubject: {}\nIssuer: {}\nSHA256: {}\n\nVerify the fingerprint with your administrator. Allow the connection?",cert.host,cert.port,cert.common,cert.subject,cert.issuer,cert.fingerprint)).build();
                         alert.add_responses(&[
                             ("cancel", tr!("Отмена", "Cancel")),
@@ -1191,10 +1211,17 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                         ]);
                         alert.set_default_response(Some("cancel"));
                         alert.set_close_response("cancel");
-                        let remember = gtk::CheckButton::with_label(tr!(
-                            "Запомнить сертификат для этого сервера",
-                            "Remember this server certificate"
-                        ));
+                        let remember = gtk::CheckButton::with_label(if gateway {
+                            tr!(
+                                "Запомнить сертификат шлюза",
+                                "Remember this gateway certificate"
+                            )
+                        } else {
+                            tr!(
+                                "Запомнить сертификат для этого сервера",
+                                "Remember this server certificate"
+                            )
+                        });
                         alert.set_extra_child(Some(&remember));
                         alert.connect_response(None, move |_, response| {
                             let decision = if response != "accept" {
@@ -1218,11 +1245,18 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     if let Some(alert) = pending_certificate.borrow_mut().take() {
                         alert.close();
                     }
-                    let text = if rejected_certificate_change.get() {
-                        tr!(
-                            "Подключение отклонено: сертификат RDP-сервера изменился",
-                            "Connection rejected: the RDP server certificate changed"
-                        )
+                    let text = if let Some(gateway) = rejected_certificate_change.get() {
+                        if gateway {
+                            tr!(
+                                "Подключение отклонено: сертификат RD Gateway изменился",
+                                "Connection rejected: the RD Gateway certificate changed"
+                            )
+                        } else {
+                            tr!(
+                                "Подключение отклонено: сертификат RDP-сервера изменился",
+                                "Connection rejected: the RDP server certificate changed"
+                            )
+                        }
                         .to_string()
                     } else if cancelled {
                         tr!("Отключено пользователем", "Disconnected by user").to_string()

@@ -4,7 +4,7 @@
 
 ## Linux priorities
 
-1. **Stable release.** Direct sessions recovered after a Windows 11 network interruption and after Windows 11 and Debian 12/xrdp reboots. Cancellation was tested on a local fixture. Next, test shared and separate credentials on a live RD Gateway, gateway and server certificate rotation, reconnection and gateway error reporting.
+1. **Stable release.** Direct sessions recovered after a Windows 11 network interruption and after Windows 11 and Debian 12/xrdp reboots. Cancellation was tested on a local fixture. Windows Server 2019 RD Gateway tests covered shared and separate credentials and rejecting and accepting a replacement gateway certificate. Next, test reconnection, target server certificate rotation behind the gateway and access policy errors.
 2. **Profile sync.** Start with Nextcloud/WebDAV. Add on-demand two-way sync, followed by optional startup and background sync. Sync groups and connection settings, including RD Gateway and audio, with explicit conflict resolution and deletion propagation. Keep manual exchange backward compatible. Extend the same mechanism to folders and SFTP, then assess SMB. Passwords and keys stay on each device. [Sync requirements](docs/SYNC.md)
 3. **File transfers and performance.** Show progress, speed, result and cancellation per transfer. Benchmark Windows RDS and xrdp transfers in both directions. Verify hardware decoding on Intel, AMD and NVIDIA, input latency, and multi-monitor fullscreen. [Performance plan](docs/PERFORMANCE.md)
 4. **Devices and sign-in.** Expand coverage of existing PC/SC and CUPS redirection on Windows RDS and xrdp. Test token reinsertion and print a test page. Track direct USB redirection and optional ticket-based Kerberos SSO without joining the computer to the domain as separate tasks.
@@ -14,7 +14,7 @@
 - **DEB.** Keep separate amd64 builds for Ubuntu 24.04 / Mint 22.3, Ubuntu 26.04, Debian 12 and Debian 13. Automate builds, signing, and upgrade checks from the preceding version. The Debian 12 package bundles compatible graphical libraries.
 - **Desktop environments.** Test Cinnamon, GNOME and KDE Plasma on X11 and Wayland where available. Cover HiDPI, keyboard capture, Secret Service, files and audio. Test microphones with servers that allow audio recording redirection.
 - **AppImage.** The 0.1.0-58 x86-64 beta is available. Bidirectional RDP file clipboard transfers were verified with Debian 12/xrdp, including from CachyOS under X11 and Wayland (nested Weston). Wayland checks on Debian 10/11, Arch and Red Hat UBI covered opening the application window. [Validation results](docs/APPIMAGE.md) (Russian)
-- **Next AppImage checks.** On clean systems, test the file clipboard with Windows RDS, Secret Service, audio and a physical PC/SC token. Test launch through FUSE and in extract-and-run mode. Verify that replacing the AppImage preserves profiles and test the in-app update flow with an installed image.
+- **Next AppImage checks.** On clean systems, test the file clipboard with Windows RDS, Secret Service, audio and a physical PC/SC token. Verified an extract-and-run update on Wayland and a FUSE update with saved profiles on Debian 12/X11. Repeat after publishing the first build with in-app installation.
 - **Flatpak and native packages.** For Flatpak, validate clipboard files, password storage and smart-card access. Decide whether to ship native Arch and RHEL packages after testing the portable formats.
 
 ## Android

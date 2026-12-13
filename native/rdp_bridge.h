@@ -5,6 +5,7 @@
 typedef struct RdpBridge RdpBridge;
 /* Frame result: 0 error, 1 consumed, 2 busy (retain dirty framebuffer). */
 typedef int (*RdpFrame)(void*, const uint8_t*, uint32_t, uint32_t, uint32_t);
+enum { RDP_CERT_CHANGED = 1, RDP_CERT_GATEWAY = 2 };
 typedef int (*RdpCertificate)(void*, int, const char*, uint16_t, const char*, const char*, const char*, const char*, const char*);
 typedef void (*RdpClipboard)(void*, const char*);
 typedef struct { const char* source; const char* remote_name; uint64_t size; int directory; } RdpClipboardFile;

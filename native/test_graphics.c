@@ -17,7 +17,7 @@ static int gateway_cert(void* decision, int changed, const char* host, uint16_t 
                         const char* common, const char* subject, const char* issuer,
                         const char* hash, const char* old_hash) {
     (void)common; (void)subject; (void)issuer;
-    assert(changed && !strcmp(host, "gateway.test") && port == 8443);
+    assert(changed == (RDP_CERT_CHANGED | RDP_CERT_GATEWAY) && !strcmp(host, "gateway.test") && port == 8443);
     assert(!strcmp(hash, "new") && !strcmp(old_hash, "old"));
     return *(int*)decision;
 }
@@ -55,11 +55,9 @@ int main(int argc,char** argv){
         assert(freerdp_settings_get_uint32(s, FreeRDP_GatewayPort) == 8443);
         assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayHostname),"gateway.test") == 0);
         assert(strcmp(freerdp_settings_get_string(s, FreeRDP_Username),"fixture") == 0);
-        if (separate) {
-            assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayUsername),"other") == 0);
-            assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayDomain),"ORG") == 0);
-            assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayPassword),"proxy-pass") == 0);
-        }
+        assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayUsername), separate ? "other" : "fixture") == 0);
+        assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayDomain), separate ? "ORG" : "LOCAL") == 0);
+        assert(strcmp(freerdp_settings_get_string(s, FreeRDP_GatewayPassword), separate ? "proxy-pass" : "desktop-pass") == 0);
         int decision;
         gw->opaque = &decision;
         gw->certificate = gateway_cert;
