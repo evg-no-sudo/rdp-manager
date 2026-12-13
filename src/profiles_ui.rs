@@ -558,13 +558,19 @@ fn edit_draft(
     advanced.add_row(&printers);
     let audio_playback = adw::SwitchRow::builder()
         .title(tr!("Звук", "Audio playback"))
-        .subtitle(tr!("Воспроизводить звук удалённого рабочего стола на этом ПК", "Play remote desktop audio on this computer"))
+        .subtitle(tr!(
+            "Воспроизводить звук удалённого рабочего стола на этом ПК",
+            "Play remote desktop audio on this computer"
+        ))
         .active(options.audio_playback)
         .build();
     advanced.add_row(&audio_playback);
     let microphone = adw::SwitchRow::builder()
         .title(tr!("Микрофон", "Microphone"))
-        .subtitle(tr!("Передавать звук с этого ПК в удалённый сеанс", "Send microphone audio to the remote session"))
+        .subtitle(tr!(
+            "Передавать звук с этого ПК в удалённый сеанс",
+            "Send microphone audio to the remote session"
+        ))
         .active(options.microphone)
         .build();
     advanced.add_row(&microphone);
@@ -575,7 +581,10 @@ fn edit_draft(
         .build();
     advanced.add_row(&legacy_rdp);
     let gateway_host = adw::EntryRow::builder()
-        .title(tr!("Шлюз RD Gateway (DNS или IP)", "RD Gateway (DNS name or IP)"))
+        .title(tr!(
+            "Шлюз RD Gateway (DNS или IP)",
+            "RD Gateway (DNS name or IP)"
+        ))
         .text(&options.gateway_host)
         .build();
     let gateway_port = adw::EntryRow::builder()
@@ -583,13 +592,19 @@ fn edit_draft(
         .text(options.gateway_port.to_string())
         .build();
     let gateway = adw::ExpanderRow::builder()
-        .title(tr!("Шлюз удалённых рабочих столов", "Remote Desktop Gateway"))
+        .title(tr!(
+            "Шлюз удалённых рабочих столов",
+            "Remote Desktop Gateway"
+        ))
         .expanded(!options.gateway_host.is_empty())
         .build();
     gateway.add_row(&gateway_host);
     gateway.add_row(&gateway_port);
     let gateway_same = adw::SwitchRow::builder()
-        .title(tr!("Использовать данные входа рабочего стола", "Use desktop sign-in credentials"))
+        .title(tr!(
+            "Использовать данные входа рабочего стола",
+            "Use desktop sign-in credentials"
+        ))
         .active(options.gateway_username.is_empty())
         .build();
     let gateway_login = adw::EntryRow::builder()
@@ -597,10 +612,20 @@ fn edit_draft(
         .text(&options.gateway_username)
         .build();
     let gateway_password = adw::PasswordEntryRow::builder()
-        .title(tr!("Новый пароль шлюза (только на этом ПК)", "New gateway password (this computer only)"))
+        .title(tr!(
+            "Новый пароль шлюза (только на этом ПК)",
+            "New gateway password (this computer only)"
+        ))
         .build();
-    for row in [gateway_login.upcast_ref::<gtk::Widget>(), gateway_password.upcast_ref()] {
-        gateway_same.bind_property("active", row, "visible").invert_boolean().sync_create().build();
+    for row in [
+        gateway_login.upcast_ref::<gtk::Widget>(),
+        gateway_password.upcast_ref(),
+    ] {
+        gateway_same
+            .bind_property("active", row, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
     }
     gateway.add_row(&gateway_same);
     gateway.add_row(&gateway_login);

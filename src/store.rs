@@ -104,11 +104,18 @@ impl SessionOptions {
     fn validate(&self) -> Result<()> {
         if self.gateway_port == 0
             || self.gateway_host.len() > 253
-            || self.gateway_host.chars().any(|c| c.is_whitespace() || c.is_control() || "/@?#".contains(c))
-            || (self.gateway_host.contains(':') && self.gateway_host.parse::<std::net::Ipv6Addr>().is_err())
+            || self
+                .gateway_host
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "/@?#".contains(c))
+            || (self.gateway_host.contains(':')
+                && self.gateway_host.parse::<std::net::Ipv6Addr>().is_err())
         {
-            return Err(tr!("Укажите DNS-имя или IP-адрес шлюза и порт от 1 до 65535.",
-                "Enter a gateway DNS name or IP address and a port from 1 to 65535.").into());
+            return Err(tr!(
+                "Укажите DNS-имя или IP-адрес шлюза и порт от 1 до 65535.",
+                "Enter a gateway DNS name or IP address and a port from 1 to 65535."
+            )
+            .into());
         }
         if ![0x409, 0x419].contains(&self.keyboard_layout)
             || self.quality > 4

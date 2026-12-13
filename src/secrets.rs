@@ -93,7 +93,11 @@ pub async fn clear(uid: &str) -> Result<(), &'static str> {
 }
 
 fn gateway_attributes<'a>(uid: &'a str, gateway: &'a str) -> HashMap<&'a str, &'a str> {
-    HashMap::from([("kind", "rdp-gateway-password"), ("uid", uid), ("gateway", gateway)])
+    HashMap::from([
+        ("kind", "rdp-gateway-password"),
+        ("uid", uid),
+        ("gateway", gateway),
+    ])
 }
 
 pub fn gateway_identity(host: &str, port: u16, username: &str) -> String {
@@ -105,14 +109,20 @@ pub async fn store_gateway(uid: &str, gateway: &str, password: &str) -> Result<(
         Some(&schema()),
         gateway_attributes(uid, gateway),
         Some(libsecret::COLLECTION_DEFAULT),
-        tr!("Linux RDP Manager — пароль шлюза", "Linux RDP Manager — gateway password"),
+        tr!(
+            "Linux RDP Manager — пароль шлюза",
+            "Linux RDP Manager — gateway password"
+        ),
         password,
     )
     .await
     .map_err(explain)
 }
 
-pub async fn lookup_gateway(uid: &str, gateway: &str) -> Result<Option<zeroize::Zeroizing<String>>, &'static str> {
+pub async fn lookup_gateway(
+    uid: &str,
+    gateway: &str,
+) -> Result<Option<zeroize::Zeroizing<String>>, &'static str> {
     libsecret::password_lookup_future(Some(&schema()), gateway_attributes(uid, gateway))
         .await
         .map(|value| value.map(|value| zeroize::Zeroizing::new(value.to_string())))
@@ -242,9 +252,21 @@ mod tests {
             store(&uid, "rdp-test-value").await.unwrap();
             let gateway = gateway_identity("gateway.test", 443, "user");
             let other_gateway = gateway_identity("other.test", 443, "user");
-            store_gateway(&uid, &gateway, "gateway-test-password").await.unwrap();
-            assert!(lookup_gateway(&uid, &gateway).await.unwrap().unwrap().as_str() == "gateway-test-password");
-            assert!(lookup_gateway(&uid, &other_gateway).await.unwrap().is_none());
+            store_gateway(&uid, &gateway, "gateway-test-password")
+                .await
+                .unwrap();
+            assert!(
+                lookup_gateway(&uid, &gateway)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_str()
+                    == "gateway-test-password"
+            );
+            assert!(lookup_gateway(&uid, &other_gateway)
+                .await
+                .unwrap()
+                .is_none());
             clear_gateway(&uid).await.unwrap();
             assert!(lookup_gateway(&uid, &gateway).await.unwrap().is_none());
             assert!(lookup_rdp(&uid).await.unwrap().unwrap().as_str() == "rdp-test-value");

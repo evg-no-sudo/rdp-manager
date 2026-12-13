@@ -51,9 +51,8 @@ fn indicate_connection(page: &adw::TabPage, state: ConnectionIndicator, detail: 
             r##"<path fill="#d44545" d="M8 2 15 14H1Z"/><path stroke="white" stroke-width="1.5" d="M8 6v4m0 1v1"/>"##
         }
     };
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">{circle}</svg>"#
-    );
+    let svg =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">{circle}</svg>"#);
     let icon = gtk::gio::BytesIcon::new(&glib::Bytes::from_owned(svg.into_bytes()));
     page.set_icon(Some(&icon));
     page.set_tooltip(&format!(
@@ -130,7 +129,11 @@ impl TabTransfer {
             }
             match appearance {
                 Some((percent, failed)) => {
-                    let color = if failed { "@error_color" } else { "@success_color" };
+                    let color = if failed {
+                        "@error_color"
+                    } else {
+                        "@success_color"
+                    };
                     self.css.load_from_string(&format!(
                         "tab {{ background-image: linear-gradient({color}, {color}); \
                          background-size: {percent}% 2px; background-repeat: no-repeat; \
@@ -364,7 +367,9 @@ async fn connect_saved(
             Zeroizing::new(String::new())
         } else {
             let gateway = secrets::gateway_identity(
-                &options.gateway_host, options.gateway_port, &options.gateway_username,
+                &options.gateway_host,
+                options.gateway_port,
+                &options.gateway_username,
             );
             secrets::lookup_gateway(uid, &gateway).await?.ok_or(tr!(
                 "Укажите пароль шлюза в настройках профиля.",
@@ -422,7 +427,8 @@ async fn connect_saved(
             auto_resize: options.resolution == 0,
         };
         Ok::<_, Box<dyn std::error::Error>>((profile, config))
-    }.await;
+    }
+    .await;
     match result {
         Ok((profile, config)) => open(tabs, state, profile, config),
         Err(error) => {
@@ -1005,7 +1011,8 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                         transfer_finished = None;
                     }
                     if current.complete() {
-                        let finished = transfer_finished.get_or_insert_with(std::time::Instant::now);
+                        let finished =
+                            transfer_finished.get_or_insert_with(std::time::Instant::now);
                         if finished.elapsed() < Duration::from_secs(2) {
                             tab_transfer.show(
                                 &page,
@@ -1025,9 +1032,8 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                         let percent = (100.0 * current.sent as f64 / current.total as f64) as u32;
                         let sent = current.sent as f64 / 1_048_576.0;
                         let total = current.total as f64 / 1_048_576.0;
-                        let elapsed = transfer_started.map_or(0.25, |start| {
-                            start.elapsed().as_secs_f64().max(0.25)
-                        });
+                        let elapsed = transfer_started
+                            .map_or(0.25, |start| start.elapsed().as_secs_f64().max(0.25));
                         let detail = tr_format!(
                             "Передача файлов: {sent:.1} из {total:.1} МиБ · {:.1} МиБ/с",
                             "File transfer: {sent:.1} of {total:.1} MiB · {:.1} MiB/s",
