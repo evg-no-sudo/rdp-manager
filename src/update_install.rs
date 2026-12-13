@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,13 +72,32 @@ fn download(
 fn image_path() -> InstallResult<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("APPDIR").ok_or("Missing APPDIR")?);
     let path = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Missing APPIMAGE")?);
+    let app = dir.join("usr/lib/rdp-manager");
+    let exe = std::env::current_exe()?.canonicalize()?;
+    // The compatibility launcher executes ld-linux directly. /proc/self/exe
+    // then points at the loader, and the original arguments identify its target.
     if !path.is_absolute()
-        || std::env::current_exe()?.canonicalize()?
-            != dir.join("usr/lib/rdp-manager/rdp-manager").canonicalize()?
+        || (exe != app.join("rdp-manager").canonicalize()?
+            && (exe != app.join("compat/ld-linux-x86-64.so.2").canonicalize()?
+                || !compat_launch(&app, &std::fs::read("/proc/self/cmdline")?)))
     {
         return Err("Not running from the expected AppImage".into());
     }
     Ok(path)
+}
+
+fn compat_launch(app: &Path, cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|&b| b == 0);
+    args.next()
+        == Some(
+            app.join("compat/ld-linux-x86-64.so.2")
+                .as_os_str()
+                .as_bytes(),
+        )
+        && args.next() == Some(&b"--inhibit-cache"[..])
+        && args.next() == Some(&b"--library-path"[..])
+        && args.next().is_some()
+        && args.next() == Some(app.join("rdp-manager").as_os_str().as_bytes())
 }
 
 fn check_image(path: &Path) -> InstallResult<std::fs::Metadata> {
@@ -245,6 +265,14 @@ fn manifest_digest<'a>(manifest: &'a str, filename: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_loader_must_run_the_bundled_client() {
+        let cmd = b"/app/compat/ld-linux-x86-64.so.2\0--inhibit-cache\0--library-path\0libs\0/app/rdp-manager\0";
+        assert!(compat_launch(Path::new("/app"), cmd));
+        assert!(!compat_launch(Path::new("/other"), cmd));
+        assert!(!compat_launch(Path::new("/app"), &cmd[..cmd.len() - 2]));
+    }
 
     #[test]
     fn image_replacement_is_atomic_and_rejects_stale_destinations() {
