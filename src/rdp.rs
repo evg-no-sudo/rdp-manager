@@ -370,6 +370,7 @@ impl Control {
 }
 
 struct Callbacks {
+    certificate_prompted: AtomicBool,
     control: Arc<Control>,
     events: mpsc::Sender<Event>,
 }
@@ -488,6 +489,9 @@ unsafe extern "C" fn certificate_callback(
             return 0;
         }
         let callbacks = unsafe { &*(opaque as *const Callbacks) };
+        callbacks
+            .certificate_prompted
+            .store(true, Ordering::Relaxed);
         let cert = unsafe {
             Certificate {
                 host: text(host),
@@ -524,6 +528,7 @@ unsafe extern "C" fn certificate_callback(
     .unwrap_or(0)
 }
 
+const TLS_CONNECT_FAILED: u32 = 0x20008;
 const RPC_INITIATED_DISCONNECT: u32 = 0x10001;
 const LOGOFF_BY_USER: u32 = 0x1000c;
 
@@ -573,7 +578,7 @@ fn connection_error(code: u32, name: &str) -> String {
             "Сервер недоступен или соединение прервано",
             "Server unreachable or connection interrupted"
         ),
-        0x20008 => tr!(
+        TLS_CONNECT_FAILED => tr!(
             "Ошибка TLS. Проверьте сертификат сервера",
             "TLS failed. Check the server certificate"
         ),
@@ -620,6 +625,7 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
             #[cfg(target_env = "gnu")]
             ACTIVE.fetch_add(1, Ordering::Relaxed);
             let mut callbacks = Box::new(Callbacks {
+                certificate_prompted: AtomicBool::new(false),
                 control: worker.clone(),
                 events: events.clone(),
             });
@@ -627,6 +633,9 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
             let mut attempt = 0;
             let delays = [2, 4, 8, 15, 30, 30, 30, 30];
             let result = loop {
+                callbacks
+                    .certificate_prompted
+                    .store(false, Ordering::Relaxed);
                 let mut connected = None;
                 let mut retryable = false;
                 let result = run(
@@ -650,6 +659,14 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
                     }
                 } else if attempt == 0 {
                     break result;
+                } else if !config.gateway_host.is_empty()
+                    && matches!(&result, Err(error) if error.code == TLS_CONNECT_FAILED)
+                    && !callbacks.certificate_prompted.load(Ordering::Relaxed)
+                {
+                    // RD Gateway reports a reset during its TLS handshake with the
+                    // same code as a validation error. Keep the existing retry budget
+                    // for an interrupted session. Always stop after a trust prompt.
+                    retryable = true;
                 }
                 if !retryable || worker.is_stopped() || attempt == delays.len() {
                     break result;
@@ -1030,6 +1047,7 @@ mod tests {
             clipboard: Mutex::new(None),
         });
         let mut callbacks = Callbacks {
+            certificate_prompted: AtomicBool::new(false),
             control: control.clone(),
             events,
         };
