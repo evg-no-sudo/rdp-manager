@@ -28,8 +28,11 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
-            tr!("В разработке", "Unreleased"),
-            tr!("Добавили установку проверенных обновлений AppImage с перезапуском. Улучшили восстановление прямых подключений после перезагрузки сервера и пояснения к ошибкам. Ограничили число повторных попыток при нестабильной связи. Исправили сбой при одновременной аутентификации нескольких RDP-сеансов. Исправили вход через RD Gateway с учётными данными рабочего стола и повторные попытки после обрыва TLS при восстановлении сеанса. В предупреждениях о сертификатах теперь указано, относится ли сертификат к RD Gateway или к удалённому рабочему столу.", "Added verified AppImage updates with restart. Improved recovery after server reboots for direct connections and clarified connection errors. Limited retries on unstable connections. Fixed a crash during simultaneous RDP authentication. Fixed RD Gateway sign-in with shared desktop credentials and retrying an interrupted TLS handshake during session recovery. Certificate prompts now distinguish RD Gateway from the remote desktop."),
+            "0.1.0-62",
+            tr!(
+                "AppImage теперь может установить обновление после проверки подписи и предложить перезапуск. Имя файла и профили сохраняются.\n\nИсправили вход через RD Gateway с учётными данными рабочего стола. В предупреждении о сертификате видно, какой узел требует подтверждения — шлюз или удалённый компьютер.\n\nУлучшили восстановление связи после перезагрузки сервера и обрыва соединения со шлюзом. Ограничили число повторных попыток и уточнили сообщения об ошибках. Исправили сбой при одновременном входе в несколько сеансов.",
+                "AppImage can now verify and install updates and offer a restart. Your filename and profiles are preserved.\n\nFixed RD Gateway sign-in with shared desktop credentials. Certificate prompts now identify the gateway or remote desktop.\n\nImproved recovery after server reboots and interrupted gateway connections. Limited repeated retries, clarified connection errors and fixed a crash during simultaneous sign-ins."
+            ),
         ),
         (
             "0.1.0-61",
