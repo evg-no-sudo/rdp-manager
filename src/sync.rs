@@ -148,6 +148,30 @@ pub fn db_error(_: impl std::fmt::Display) -> String {
 }
 
 impl Store {
+    fn sync_backup(&self, dir: &std::path::Path) -> Result<std::path::PathBuf> {
+        let error = |_| {
+            tr!(
+                "Не удалось создать резервную копию. Восстановление отменено.",
+                "Backup failed. Recovery canceled."
+            )
+            .to_owned()
+        };
+        std::fs::create_dir_all(dir).map_err(error)?;
+        let file = tempfile::Builder::new()
+            .prefix("before-sync-")
+            .suffix(".sqlite3")
+            .tempfile_in(dir)
+            .map_err(error)?;
+        self.0
+            .execute(
+                "VACUUM INTO ?1",
+                [file.path().to_str().ok_or_else(invalid)?],
+            )
+            .map_err(|_| error(std::io::Error::other("SQLite")))?;
+        file.as_file().sync_all().map_err(error)?;
+        Ok(file.keep().map_err(|e| error(e.error))?.1)
+    }
+
     pub fn sync_local(&self, source: &str) -> Result<Local> {
         let base: Option<String> = self
             .0
@@ -272,6 +296,32 @@ pub struct Plan {
     tag: Option<String>,
 }
 impl Plan {
+    fn new_file(local: Local) -> Result<Self> {
+        // Keep the old baseline for the optimistic commit, never as input to a fresh lineage.
+        let mut plan = Self::merge(
+            Local {
+                base: None,
+                links: Links::default(),
+                ..local.clone()
+            },
+            Document {
+                version: 1,
+                id: gtk::glib::uuid_string_random().into(),
+                revision: 0,
+                records: Records::new(),
+            },
+            None,
+        )?;
+        plan.local = local;
+        Ok(plan)
+    }
+    pub fn missing(&self) -> bool {
+        self.tag.is_none() && self.local.base.is_some()
+    }
+    pub fn profile_count(&self) -> usize {
+        self.mapped.len()
+    }
+
     fn merge(local: Local, remote: Document, tag: Option<String>) -> Result<Self> {
         remote.validate()?;
         if let Some(base) = &local.base {
@@ -350,7 +400,10 @@ impl Plan {
     }
 
     pub fn linked(&self) -> usize {
-        self.links.aliases.len() - self.local.links.aliases.len()
+        self.links
+            .aliases
+            .len()
+            .saturating_sub(self.local.links.aliases.len())
     }
     pub fn skipped(&self) -> usize {
         self.links.held.difference(&self.local.links.held).count()
@@ -373,7 +426,12 @@ impl Plan {
             if self.links.held.contains(uid) {
                 continue;
             }
-            let base = self.local.base.as_ref().and_then(|b| b.records.get(uid));
+            let base = self
+                .local
+                .base
+                .as_ref()
+                .filter(|_| !self.missing())
+                .and_then(|b| b.records.get(uid));
             let previous = base.and_then(Option::as_ref);
             let local = self.mapped.get(uid).and_then(Option::as_ref);
             let remote = self.remote.records.get(uid).and_then(Option::as_ref);
@@ -404,6 +462,7 @@ impl Plan {
 
     pub fn needs_review(&self) -> bool {
         self.initial()
+            || self.missing()
             || self.links != self.local.links
             || self.changes().iter().any(|c| match c.direction {
                 Direction::Conflict => true,
@@ -467,6 +526,7 @@ pub struct Pending {
     pub plan: Plan,
     transport: Transport,
     master: Zeroizing<String>,
+    backed_up: bool,
 }
 pub struct Published(Local, Document, Links);
 impl Published {
@@ -483,7 +543,7 @@ impl Pending {
             )
             .into());
         }
-        let (tag, remote) = match transport.read_sync()? {
+        let plan = match transport.read_sync()? {
             Some((tag, bytes)) => {
                 let doc: Document = transfer::unseal(&bytes, &master, MAGIC)?;
                 if matches!(transport, Transport::Sftp(_))
@@ -491,30 +551,22 @@ impl Pending {
                 {
                     return Err(invalid());
                 }
-                (Some(tag), doc)
+                Plan::merge(local, doc, Some(tag))?
             }
-            None if local.base.is_some() => {
-                return Err(tr!(
-                    "Файл синхронизации исчез с сервера. Локальные данные сохранены.",
-                    "The sync file is missing on the server. Local data was kept."
-                )
-                .into())
-            }
-            None => (
-                None,
-                Document {
-                    version: 1,
-                    id: gtk::glib::uuid_string_random().into(),
-                    revision: 0,
-                    records: Records::new(),
-                },
-            ),
+            None => Plan::new_file(local)?,
         };
         Ok(Self {
-            plan: Plan::merge(local, remote, tag)?,
+            plan,
             transport,
             master,
+            backed_up: false,
         })
+    }
+    pub fn back_up_before_recovery(&mut self, store: &Store) -> Result<std::path::PathBuf> {
+        self.check(store)?;
+        let path = store.sync_backup(&gtk::glib::user_data_dir().join("rdp-manager/backups"))?;
+        self.backed_up = true;
+        Ok(path)
     }
     pub fn check(&self, store: &Store) -> Result<()> {
         if store.sync_local(&self.plan.local.source)? != self.plan.local {
@@ -523,6 +575,9 @@ impl Pending {
         Ok(())
     }
     pub fn publish(self, choices: BTreeMap<String, bool>) -> Result<Published> {
+        if self.plan.missing() && !self.backed_up {
+            return Err(stale());
+        }
         let doc = self.plan.resolve(&choices)?;
         if doc != self.plan.remote {
             let bytes = transfer::seal(&doc, &self.master, MAGIC)?;
@@ -585,6 +640,31 @@ mod tests {
         doc
     }
 
+    #[test]
+    fn recovery_uses_local_ids_and_preserves_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let db = store();
+        let p = add(&db, "same");
+        let cloud = store();
+        add(&cloud, "same");
+        let doc = snapshot(&cloud);
+        commit(&db, plan(&db, &doc));
+        let local = db.sync_local("qa").unwrap();
+        let x = Plan::new_file(local.clone()).unwrap();
+        assert!(x.missing() && x.needs_review());
+        assert_eq!(x.changes().len(), 1);
+        assert!(x.changes().iter().all(|c| c.direction == Direction::Upload));
+        assert_eq!(x.linked(), 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = db.sync_backup(dir.path()).unwrap();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        assert!(db.sync_backup(&path).is_err());
+        let fresh = commit(&db, x);
+        assert_ne!(fresh.id, doc.id);
+        assert!(fresh.records.contains_key(&p.uid));
+        assert!(plan(&db, &fresh).changes().is_empty());
+        assert!(Store::open(&path).unwrap().sync_local("qa").unwrap() == local);
+    }
     #[test]
     fn exact_matches_keep_local_credentials_and_follow_future_edits() {
         let a = store();

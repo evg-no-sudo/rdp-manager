@@ -1,6 +1,6 @@
 [package]
 name = "rdp-manager"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 license = "Apache-2.0"
 authors = ["Evgeny Anishchenkov"]
 edition = "2021"

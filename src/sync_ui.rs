@@ -116,6 +116,23 @@ impl Store {
             .map_err(db_error)?;
         Ok(())
     }
+    fn reset_sync(&self, settings: &Settings) -> Result<()> {
+        let tx = self.0.unchecked_transaction().map_err(db_error)?;
+        let current = self.sync_config()?.ok_or_else(busy)?;
+        if current.settings.source() != settings.source()
+            || key(&current.settings, "master") != key(settings, "master")
+        {
+            return Err(busy());
+        }
+        tx.execute(
+            "DELETE FROM sync_baselines WHERE source=?1",
+            [settings.source()],
+        )
+        .map_err(db_error)?;
+        tx.execute("DELETE FROM sync_config WHERE id=1", [])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)
+    }
     fn record_sync(&self, status: &str) {
         if let Err(e) = self.0.execute(
             "UPDATE sync_config SET last_run=unixepoch(),status=?1 WHERE id=1",
@@ -284,6 +301,9 @@ pub fn start(state: &Rc<State>) {
             let token = credentials(&settings, "app").await?;
             let master = credentials(&settings, "master").await?;
             let pending = prepare(&state.store, None, settings, token, master).await?;
+            if pending.plan.missing() {
+                return Err(tr!("Файл синхронизации не найден. Запустите синхронизацию вручную для восстановления.", "Sync file missing. Run sync manually to recover.").into());
+            }
             if pending.plan.needs_review() {
                 return Err(tr!(
                     "Требуется просмотр изменений в меню синхронизации.",
@@ -483,6 +503,11 @@ async fn review(parent: &adw::Dialog, pending: &Pending) -> Result<Option<BTreeM
     ))
 }
 
+enum Action {
+    Sync,
+    Disable,
+    Reset,
+}
 struct Form {
     backend: gtk::DropDown,
     ssh: sftp_ui::SshFields,
@@ -498,6 +523,7 @@ struct Form {
     details: gtk::Box,
     summary: adw::ActionRow,
     edit: gtk::Button,
+    reset: gtk::Button,
     status: gtk::Label,
 }
 
@@ -838,7 +864,7 @@ impl Form {
             .into());
         }
         let on_start = self.startup.is_active();
-        let pending = prepare(
+        let mut pending = prepare(
             &state.store,
             Some(parent),
             settings.clone(),
@@ -846,6 +872,47 @@ impl Form {
             master.clone(),
         )
         .await?;
+        if pending.plan.missing() {
+            let count = pending.plan.profile_count();
+            let address = match &settings {
+                Settings::Dav(d) => d.directory.clone(),
+                Settings::Ssh(s) => format!("{} · {}", s.host, s.directory),
+            };
+            let dialog=adw::AlertDialog::builder()
+                .heading(tr!("Файл синхронизации не найден", "Sync file not found"))
+                .body(tr_format!("{address}\n\nПосле проверки клиент сохранит резервную копию базы и создаст файл из всех подключений этого ПК ({count}), включая дубли. На других устройствах потребуется сбросить синхронизацию и подключиться заново.",
+                "{address}\n\nAfter review, the app will back up the database and create a file from all profiles on this computer ({count}), including duplicates. Reset sync and reconnect on other devices."))
+                .build();
+            dialog.add_responses(&[
+                ("cancel", tr!("Отмена", "Cancel")),
+                (
+                    "folder",
+                    if matches!(settings, Settings::Dav(_)) {
+                        tr!("Выбрать другую папку…", "Choose another folder…")
+                    } else {
+                        tr!("Изменить путь…", "Change path…")
+                    },
+                ),
+                ("create", tr!("Создать заново…", "Recreate…")),
+            ]);
+            dialog.set_close_response("cancel");
+            dialog.set_default_response(Some("cancel"));
+            match dialog.choose_future(parent).await.as_str() {
+                "create" => (),
+                "folder" => {
+                    self.expand();
+                    if matches!(settings, Settings::Dav(_)) {
+                        self.browse(parent).await?;
+                    }
+                    return Ok(tr!(
+                        "Проверьте путь и запустите синхронизацию вручную.",
+                        "Check the path and run sync manually."
+                    )
+                    .into());
+                }
+                _ => return Ok(tr!("Синхронизация отменена.", "Sync canceled.").into()),
+            }
+        }
         let choices = if !self.details.is_visible()
             && same.is_some()
             && !pending.plan.needs_review()
@@ -859,7 +926,19 @@ impl Form {
             };
             choices
         };
-        let result = apply(state, pending, choices).await?;
+        let backup = if pending.plan.missing() {
+            Some(pending.back_up_before_recovery(&state.store)?)
+        } else {
+            None
+        };
+        let mut result = apply(state, pending, choices).await?;
+        if let Some(path) = backup {
+            let path = path.display();
+            result = tr_format!(
+                "{result} Резервная копия базы — {path}",
+                "{result} Database backup — {path}"
+            );
+        }
         if on_start && same.is_some() && empty_token && self.master.text().is_empty() {
             state.store.record_sync(&result);
             self.repeat.set_text("");
@@ -903,6 +982,7 @@ impl Form {
         self.details.set_visible(false);
         self.summary.set_visible(true);
         self.edit.set_visible(true);
+        self.reset.set_visible(true);
         if let Some(dialog) = self.dialog.upgrade() {
             dialog.set_content_height(320);
         }
@@ -917,7 +997,39 @@ impl Form {
         }
     }
 
-    fn launch(self: Rc<Self>, disable: bool) {
+    async fn unlink(&self, parent: &adw::Dialog) -> Result<String> {
+        let _lock = self.state.operation("profile-sync").ok_or_else(busy)?;
+        let old = self.state.store.sync_config()?.ok_or_else(busy)?;
+        let prompt=adw::AlertDialog::builder().heading(tr!("Сбросить синхронизацию?","Reset sync?"))
+            .body(tr!("Этот ПК забудет настройки и пароли синхронизации для текущего хранилища. Подключения, пароли RDP, история и файлы на сервере сохранятся.","This computer will forget sync settings and credentials for the current storage. Profiles, RDP passwords, history and server files will be kept.")).build();
+        prompt.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("reset", tr!("Сбросить", "Reset")),
+        ]);
+        prompt.set_default_response(Some("cancel"));
+        prompt.set_close_response("cancel");
+        prompt.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+        if prompt.choose_future(parent).await != "reset" {
+            return Ok(String::new());
+        }
+        self.state.store.reset_sync(&old.settings)?;
+        self.reset.set_visible(false);
+        self.startup.set_active(false);
+        self.ssh.clear();
+        self.token.set_text("");
+        self.master.set_text("");
+        self.repeat.set_text("");
+        if old.on_start && forget(&old.settings).await.is_err() {
+            return Err(tr!("Синхронизация сброшена. Не удалось удалить пароли синхронизации из Secret Service.","Sync reset. Could not clear sync credentials from Secret Service.").into());
+        }
+        Ok(tr!(
+            "Синхронизация сброшена на этом ПК.",
+            "Sync reset on this computer."
+        )
+        .into())
+    }
+
+    fn launch(self: Rc<Self>, action: Action) {
         let (Some(dialog), Some(root)) = (self.dialog.upgrade(), self.root.upgrade()) else {
             return;
         };
@@ -927,7 +1039,12 @@ impl Form {
         self.status
             .set_text(tr!("Проверяем настройки…", "Checking settings…"));
         glib::MainContext::default().spawn_local(async move {
-            match self.run(&dialog, disable).await {
+            let disable = matches!(action, Action::Disable);
+            let result = match action {
+                Action::Reset => self.unlink(&dialog).await,
+                _ => self.run(&dialog, disable).await,
+            };
+            match result {
                 Ok(message) => self.status.set_text(&message),
                 Err(message) => {
                     self.status.set_text(&message);
@@ -1078,6 +1195,9 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
     encryption.add(&master);
     encryption.add(&repeat);
     details.append(&encryption);
+    let reset = gtk::Button::with_label(tr!("Сбросить синхронизацию…", "Reset sync…"));
+    reset.set_visible(sync_config.is_some());
+    details.append(&reset);
     let enabled = sync_config.as_ref().is_some_and(|s| s.on_start);
     startup.set_active(enabled || sync_config.is_none());
     if let Some(s) = &sync_config {
@@ -1129,7 +1249,14 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
         details,
         summary,
         edit: edit.clone(),
+        reset: reset.clone(),
         status,
+    });
+    let weak = Rc::downgrade(&form);
+    reset.connect_clicked(move |_| {
+        if let Some(form) = weak.upgrade() {
+            form.launch(Action::Reset);
+        }
     });
     let weak = Rc::downgrade(&form);
     browse.connect_clicked(move |_| {
@@ -1157,7 +1284,7 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
             .flatten()
             .is_some_and(|s| s.on_start);
         if !row.is_active() && enabled {
-            form.launch(true);
+            form.launch(Action::Disable);
         } else if row.is_active() && !enabled {
             form.expand();
         }
@@ -1171,9 +1298,42 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
             ));
             return;
         }
-        form.clone().launch(false);
+        form.clone().launch(Action::Sync);
     });
     dialog.set_child(Some(&root));
     dialog.present(Some(parent));
     dialog
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+    #[test]
+    fn reset_only_unlinks_current_storage() {
+        let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let settings = Settings::Dav(WebDav::new("https://example.org/a/", "demo").unwrap());
+        db.configure(&settings, true).unwrap();
+        db.0.execute(
+            "INSERT INTO sync_baselines(source,document) VALUES(?1,'{}'),('other','{}')",
+            [settings.source()],
+        )
+        .unwrap();
+        assert!(db
+            .reset_sync(&Settings::Dav(
+                WebDav::new("https://example.org/b/", "demo").unwrap()
+            ))
+            .is_err());
+        assert!(db.sync_config().unwrap().unwrap().on_start);
+        db.reset_sync(&settings).unwrap();
+        assert!(db.sync_config().unwrap().is_none());
+        assert_eq!(
+            db.0.query_row(
+                "SELECT group_concat(source) FROM sync_baselines",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "other"
+        );
+    }
 }
