@@ -497,6 +497,10 @@ impl Remote {
             )
             .into());
         }
+        self.publish_file(name, bytes)
+    }
+
+    fn publish_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
         let temporary = self.directory.join(format!(
             ".rdp-manager-{}.tmp",
             gtk::glib::uuid_string_random()
@@ -555,6 +559,10 @@ impl Remote {
         if !transfer::snapshot_name(name) {
             return Err(tr!("Некорректное имя набора.", "Invalid bundle name.").into());
         }
+        self.read_file(name)
+    }
+
+    fn read_file(&self, name: &str) -> Result<Vec<u8>> {
         let path = self.directory.join(name);
         let stat = self
             .sftp
@@ -594,6 +602,85 @@ impl Remote {
             .into());
         }
         Ok(bytes)
+    }
+}
+
+impl From<Failure> for String {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Message(text) => text,
+            Failure::UnknownHost(_) => tr!(
+                "Подтвердите ключ SSH-сервера вручную.",
+                "Confirm the SSH host key manually."
+            )
+            .into(),
+        }
+    }
+}
+
+impl Remote {
+    // All clients publish the same next generation without OVERWRITE. A stale
+    // writer cannot replace an existing generation, even after a long preview.
+    fn generation(&self) -> transfer::Result<u64> {
+        let error = || {
+            tr!(
+                "Не удалось прочитать версии SFTP.",
+                "Could not read SFTP revisions."
+            )
+            .to_owned()
+        };
+        let mut dir = self.sftp.opendir(&self.directory).map_err(|_| error())?;
+        let mut latest = 0;
+        for _ in 0..20000 {
+            let (path, _) = match dir.readdir() {
+                Ok(entry) => entry,
+                Err(e) if e.code() == ErrorCode::Session(-16) => return Ok(latest),
+                Err(_) => return Err(error()),
+            };
+            let Some(number) = path
+                .to_str()
+                .and_then(|s| s.strip_prefix("rdp-sync-v1-"))
+                .and_then(|s| s.strip_suffix(".rdpm"))
+            else {
+                continue;
+            };
+            if number.len() != 20 || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(error());
+            }
+            latest = latest.max(number.parse::<u64>().map_err(|_| error())?);
+        }
+        Err(tr!(
+            "В папке SFTP слишком много файлов.",
+            "Too many files in the SFTP folder."
+        )
+        .into())
+    }
+
+    pub fn read_sync(&self) -> transfer::Result<Option<(String, Vec<u8>)>> {
+        let n = self.generation()?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let bytes = self.read_file(&format!("rdp-sync-v1-{n:020}.rdpm"))?;
+        Ok(Some((format!("{n}:{:x}", Sha256::digest(&bytes)), bytes)))
+    }
+
+    pub fn write_sync(
+        &self,
+        tag: Option<&str>,
+        revision: u64,
+        bytes: Vec<u8>,
+    ) -> transfer::Result<()> {
+        let current = self.read_sync()?.map(|(tag, _)| tag);
+        if current.as_deref() != tag {
+            return Err(tr!(
+                "Данные SFTP изменились. Повторите синхронизацию.",
+                "SFTP data changed. Sync again."
+            )
+            .into());
+        }
+        self.publish_file(&format!("rdp-sync-v1-{revision:020}.rdpm"), &bytes)?;
+        Ok(())
     }
 }
 

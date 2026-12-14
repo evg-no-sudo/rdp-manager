@@ -602,10 +602,10 @@ fn create_session_window(
     let sync_menu = gtk::gio::Menu::new();
     sync_menu.append(
         Some(tr!(
-            "Синхронизация Nextcloud / WebDAV…",
-            "Nextcloud / WebDAV Sync…"
+            "Nextcloud / WebDAV или SFTP / SSH…",
+            "Nextcloud / WebDAV or SFTP / SSH…"
         )),
-        Some("win.nextcloud-sync"),
+        Some("win.profile-sync"),
     );
     sync_menu.append(
         Some(tr!("Через папку…", "Folder…")),
@@ -616,7 +616,7 @@ fn create_session_window(
         Some("win.webdav"),
     );
     sync_menu.append(
-        Some(tr!("Через SFTP / SSH…", "SFTP / SSH…")),
+        Some(tr!("Наборы SFTP вручную…", "Manual SFTP bundles…")),
         Some("win.sftp"),
     );
     menu.append_submenu(
@@ -721,7 +721,7 @@ fn create_session_window(
             "import-remmina-directory",
             crate::import_ui::choose_directory,
         ),
-        ("nextcloud-sync", crate::sync_ui::show),
+        ("profile-sync", crate::sync_ui::show),
         ("webdav", crate::webdav_ui::show),
         ("sftp", crate::sftp_ui::show),
         ("history", crate::rdp_ui::history),

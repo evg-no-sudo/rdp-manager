@@ -13,14 +13,7 @@ use zeroize::Zeroizing;
 struct Form {
     dialog: glib::WeakRef<adw::Dialog>,
     root: glib::WeakRef<gtk::Box>,
-    host: adw::EntryRow,
-    port: adw::EntryRow,
-    username: adw::EntryRow,
-    directory: adw::EntryRow,
-    auth: gtk::DropDown,
-    key: adw::EntryRow,
-    secret: adw::PasswordEntryRow,
-    remember: gtk::CheckButton,
+    ssh: SshFields,
     master: adw::PasswordEntryRow,
     confirm: adw::PasswordEntryRow,
     status: gtk::Label,
@@ -66,14 +59,182 @@ fn box_content() -> gtk::Box {
     body
 }
 
+pub(crate) struct SshFields {
+    host: adw::EntryRow,
+    port: adw::EntryRow,
+    username: adw::EntryRow,
+    directory: adw::EntryRow,
+    auth: gtk::DropDown,
+    key: adw::EntryRow,
+    secret: adw::PasswordEntryRow,
+    remember: gtk::CheckButton,
+}
+
+impl SshFields {
+    pub fn new(
+        parent: &adw::ApplicationWindow,
+        connection: &gtk::Box,
+        saved: Option<&Settings>,
+        manual: bool,
+    ) -> Self {
+        let group = adw::PreferencesGroup::builder()
+            .title(tr!("SSH-сервер", "SSH Server"))
+            .build();
+        let host = entry(
+            &group,
+            tr!("Сервер (DNS или IP)", "Server (DNS or IP)"),
+            saved.map(|s| s.host.as_str()).unwrap_or(""),
+        );
+        let port = entry(
+            &group,
+            tr!("Порт", "Port"),
+            &saved.map(|s| s.port).unwrap_or(22).to_string(),
+        );
+        let username = entry(
+            &group,
+            tr!("Пользователь SSH", "SSH username"),
+            saved.map(|s| s.username.as_str()).unwrap_or(""),
+        );
+        let directory = entry(
+            &group,
+            tr!("Папка на сервере", "Server folder"),
+            saved
+                .as_ref()
+                .map(|s| s.directory.as_str())
+                .unwrap_or("rdp-manager"),
+        );
+        connection.append(&group);
+        let auth = gtk::DropDown::from_strings(&[
+            "SSH-agent",
+            tr!("Файл SSH-ключа", "SSH key file"),
+            tr!("Пароль SSH", "SSH password"),
+        ]);
+        auth.set_selected(match saved.map(|s| s.auth).unwrap_or(Auth::Agent) {
+            Auth::Agent => 0,
+            Auth::KeyFile => 1,
+            Auth::Password => 2,
+        });
+        let auth_row = adw::ActionRow::builder()
+            .title(tr!("Способ входа", "Authentication"))
+            .build();
+        auth.set_valign(gtk::Align::Center);
+        auth_row.add_suffix(&auth);
+        group.add(&auth_row);
+        let group = adw::PreferencesGroup::new();
+        let key = entry(
+            &group,
+            tr!("Файл приватного ключа", "Private key file"),
+            saved.map(|s| s.key_file.as_str()).unwrap_or(""),
+        );
+        let secret = adw::PasswordEntryRow::builder()
+            .title(tr!("Passphrase ключа", "Key passphrase"))
+            .build();
+        group.add(&secret);
+        connection.append(&group);
+        let choose_key = gtk::Button::with_label(tr!("Выбрать файл SSH-ключа…", "Choose SSH Key…"));
+        connection.append(&choose_key);
+        let weak_parent = parent.downgrade();
+        let weak_key = key.downgrade();
+        choose_key.connect_clicked(move |_| {
+            if let Some(parent) = weak_parent.upgrade() {
+                let future = gtk::FileDialog::builder()
+                    .title(tr!("Приватный SSH-ключ", "Private SSH Key"))
+                    .modal(true)
+                    .build()
+                    .open_future(Some(&parent));
+                let weak_key = weak_key.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    if let Ok(file) = future.await {
+                        if let (Some(row), Some(path)) = (weak_key.upgrade(), file.path()) {
+                            row.set_text(&path.to_string_lossy());
+                        }
+                    }
+                });
+            }
+        });
+        let remember =
+            gtk::CheckButton::with_label(tr!("Запомнить на этом ПК", "Remember on this computer"));
+        remember.set_active(saved.is_some_and(|s| s.secret_saved));
+        connection.append(&remember);
+        {
+            let group = group.clone();
+            let key = key.clone();
+            let secret = secret.clone();
+            let choose = choose_key.clone();
+            let remember = remember.clone();
+            let update = move |auth: &gtk::DropDown| {
+                let mode = auth.selected();
+                secret.set_text("");
+                group.set_visible(mode != 0);
+                key.set_visible(mode == 1);
+                choose.set_visible(mode == 1);
+                secret.set_visible(mode != 0);
+                remember.set_visible(manual && mode != 0);
+                secret.set_title(if mode == 2 {
+                    tr!(
+                        "Пароль SSH (пусто — взять сохранённый)",
+                        "SSH password (leave blank to use saved password)"
+                    )
+                } else {
+                    tr!(
+                        "Passphrase ключа (пусто — сохранённая или ключ без пароля)",
+                        "Key passphrase (leave blank if saved or unnecessary)"
+                    )
+                });
+            };
+            update(&auth);
+            auth.connect_selected_notify(update);
+        }
+
+        Self {
+            host,
+            port,
+            username,
+            directory,
+            auth,
+            key,
+            secret,
+            remember,
+        }
+    }
+
+    pub fn settings(&self) -> transfer::Result<Settings> {
+        let mut settings = Settings {
+            uid: glib::uuid_string_random().into(),
+            host: self.host.text().into(),
+            port: self.port.text().trim().parse().map_err(|_| {
+                tr!(
+                    "Укажите порт от 1 до 65535.",
+                    "Enter a port from 1 to 65535."
+                )
+            })?,
+            username: self.username.text().into(),
+            directory: self.directory.text().into(),
+            auth: match self.auth.selected() {
+                1 => Auth::KeyFile,
+                2 => Auth::Password,
+                _ => Auth::Agent,
+            },
+            key_file: self.key.text().into(),
+            secret_saved: false,
+        };
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    pub fn secret(&self) -> Zeroizing<String> {
+        Zeroizing::new(self.secret.text().to_string())
+    }
+    pub fn clear(&self) {
+        self.secret.set_text("");
+    }
+}
+
 pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     let settings = Settings::load();
     let saved = settings.as_ref().ok().and_then(|v| v.clone());
     let dialog = adw::Dialog::builder()
-        .title(tr!(
-            "Синхронизация подключений через SFTP",
-            "Sync Connections via SFTP"
-        ))
+        .title(tr!("Ручной обмен наборами SFTP", "Manual SFTP exchange"))
         .content_width(580)
         .content_height(600)
         .build();
@@ -87,116 +248,7 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
         .child(&connection)
         .build();
     body.append(&connection_expander);
-    let group = adw::PreferencesGroup::builder()
-        .title(tr!("SSH-сервер", "SSH Server"))
-        .build();
-    let host = entry(
-        &group,
-        tr!("Сервер (DNS или IP)", "Server (DNS or IP)"),
-        saved.as_ref().map(|s| s.host.as_str()).unwrap_or(""),
-    );
-    let port = entry(
-        &group,
-        tr!("Порт", "Port"),
-        &saved.as_ref().map(|s| s.port).unwrap_or(22).to_string(),
-    );
-    let username = entry(
-        &group,
-        tr!("Пользователь SSH", "SSH username"),
-        saved.as_ref().map(|s| s.username.as_str()).unwrap_or(""),
-    );
-    let directory = entry(
-        &group,
-        tr!("Папка на сервере", "Server folder"),
-        saved
-            .as_ref()
-            .map(|s| s.directory.as_str())
-            .unwrap_or("rdp-manager"),
-    );
-    connection.append(&group);
-    let auth = gtk::DropDown::from_strings(&[
-        "SSH-agent",
-        tr!("Файл SSH-ключа", "SSH key file"),
-        tr!("Пароль SSH", "SSH password"),
-    ]);
-    auth.set_selected(
-        match saved.as_ref().map(|s| s.auth).unwrap_or(Auth::Agent) {
-            Auth::Agent => 0,
-            Auth::KeyFile => 1,
-            Auth::Password => 2,
-        },
-    );
-    let auth_row = adw::ActionRow::builder()
-        .title(tr!("Способ входа", "Authentication"))
-        .build();
-    auth.set_valign(gtk::Align::Center);
-    auth_row.add_suffix(&auth);
-    group.add(&auth_row);
-    let group = adw::PreferencesGroup::new();
-    let key = entry(
-        &group,
-        tr!("Файл приватного ключа", "Private key file"),
-        saved.as_ref().map(|s| s.key_file.as_str()).unwrap_or(""),
-    );
-    let secret = adw::PasswordEntryRow::builder()
-        .title(tr!("Passphrase ключа", "Key passphrase"))
-        .build();
-    group.add(&secret);
-    connection.append(&group);
-    let choose_key = gtk::Button::with_label(tr!("Выбрать файл SSH-ключа…", "Choose SSH Key…"));
-    connection.append(&choose_key);
-    let weak_parent = parent.downgrade();
-    let weak_key = key.downgrade();
-    choose_key.connect_clicked(move |_| {
-        if let Some(parent) = weak_parent.upgrade() {
-            let future = gtk::FileDialog::builder()
-                .title(tr!("Приватный SSH-ключ", "Private SSH Key"))
-                .modal(true)
-                .build()
-                .open_future(Some(&parent));
-            let weak_key = weak_key.clone();
-            glib::MainContext::default().spawn_local(async move {
-                if let Ok(file) = future.await {
-                    if let (Some(row), Some(path)) = (weak_key.upgrade(), file.path()) {
-                        row.set_text(&path.to_string_lossy());
-                    }
-                }
-            });
-        }
-    });
-    let remember =
-        gtk::CheckButton::with_label(tr!("Запомнить на этом ПК", "Remember on this computer"));
-    remember.set_active(saved.as_ref().is_some_and(|s| s.secret_saved));
-    connection.append(&remember);
-    {
-        let group = group.clone();
-        let key = key.clone();
-        let secret = secret.clone();
-        let choose = choose_key.clone();
-        let remember = remember.clone();
-        let update = move |auth: &gtk::DropDown| {
-            let mode = auth.selected();
-            secret.set_text("");
-            group.set_visible(mode != 0);
-            key.set_visible(mode == 1);
-            choose.set_visible(mode == 1);
-            secret.set_visible(mode != 0);
-            remember.set_visible(mode != 0);
-            secret.set_title(if mode == 2 {
-                tr!(
-                    "Пароль SSH (пусто — взять сохранённый)",
-                    "SSH password (leave blank to use saved password)"
-                )
-            } else {
-                tr!(
-                    "Passphrase ключа (пусто — сохранённая или ключ без пароля)",
-                    "Key passphrase (leave blank if saved or unnecessary)"
-                )
-            });
-        };
-        update(&auth);
-        auth.connect_selected_notify(update);
-    }
+    let ssh = SshFields::new(parent, &connection, saved.as_ref(), true);
     let save = gtk::Button::with_label(tr!("Сохранить настройки SFTP", "Save SFTP Settings"));
     connection.append(&save);
     let group = adw::PreferencesGroup::builder()
@@ -306,14 +358,7 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     let form = Rc::new(Form {
         dialog: dialog.downgrade(),
         root: root.downgrade(),
-        host,
-        port,
-        username,
-        directory,
-        auth,
-        key,
-        secret,
-        remember,
+        ssh,
         master,
         confirm,
         status,
@@ -369,14 +414,7 @@ fn trust(form: Rc<Form>, identity: HostIdentity) {
     let Some(parent) = form.dialog.upgrade() else {
         return;
     };
-    let alert=adw::AlertDialog::builder().heading(tr!("Новый SSH-сервер", "New SSH Server"))
-        .body(tr_format!("{}:{}\nТип ключа: {}\n{}\n\nСверьте отпечаток с администратором сервера. Авторизация ещё не выполнялась. Приватный ключ не отправляется на сервер. Доверять этому ключу?", "{}:{}\nKey type: {}\n{}\n\nVerify the fingerprint with your server administrator. Trust this key?",identity.host,identity.port,identity.algorithm,identity.fingerprint)).build();
-    alert.add_responses(&[
-        ("cancel", tr!("Отмена", "Cancel")),
-        ("trust", tr!("Доверять этому ключу", "Trust This Key")),
-    ]);
-    alert.set_default_response(Some("cancel"));
-    alert.set_close_response("cancel");
+    let alert = trust_dialog(&identity);
     alert.connect_response(None, move |_, response| {
         if response == "trust" {
             match form
@@ -410,39 +448,14 @@ fn start(form: Rc<Form>, action: Action) {
     let (Some(dialog), Some(root)) = (form.dialog.upgrade(), form.root.upgrade()) else {
         return;
     };
-    let port = match form.port.text().trim().parse::<u16>() {
-        Ok(port) => port,
-        Err(_) => {
-            notify(
-                &form.status,
-                tr!(
-                    "Порт должен быть от 1 до 65535.",
-                    "Enter a port from 1 to 65535."
-                ),
-                false,
-            );
+    let settings = match form.ssh.settings() {
+        Ok(s) => s,
+        Err(e) => {
+            notify(&form.status, &e, false);
             return;
         }
     };
-    let mut settings = Settings {
-        uid: glib::uuid_string_random().into(),
-        host: form.host.text().into(),
-        port,
-        username: form.username.text().into(),
-        directory: form.directory.text().into(),
-        auth: match form.auth.selected() {
-            1 => Auth::KeyFile,
-            2 => Auth::Password,
-            _ => Auth::Agent,
-        },
-        key_file: form.key.text().into(),
-        secret_saved: false,
-    };
-    if let Err(error) = settings.validate() {
-        notify(&form.status, &error, false);
-        return;
-    }
-    let secret = Zeroizing::new(form.secret.text().to_string());
+    let secret = form.ssh.secret();
     let master = Zeroizing::new(form.master.text().to_string());
     if matches!(action, Action::Upload)
         && (master.chars().count() < 12
@@ -546,7 +559,7 @@ fn start(form: Rc<Form>, action: Action) {
         }
     };
     let saved = form.saved.borrow().clone();
-    let remember = form.remember.is_active();
+    let remember = form.ssh.remember.is_active();
     root.set_sensitive(false);
     dialog.set_can_close(false);
     form.status.remove_css_class("error");
@@ -568,7 +581,7 @@ fn start(form: Rc<Form>, action: Action) {
                 if let Some(old)=old.filter(|old|old.secret_saved&&(old.uid!=settings.uid||!settings.secret_saved)){
                     if secrets::clear_sftp(&old.uid).await.is_err(){message.push_str(tr!(" Старую запись Secret Service не удалось удалить.", " Could not remove the old Secret Service entry."));}
                 }
-                if settings.secret_saved{form.secret.set_text("");}
+                if settings.secret_saved{form.ssh.secret.set_text("");}
                 return Ok(Outcome::Saved(message));
             }
             let location=settings.clone();
@@ -596,4 +609,16 @@ fn start(form: Rc<Form>, action: Action) {
             Err(Failure::UnknownHost(identity))=>{notify(&form.status,tr!("Ключ нового SSH-сервера требует подтверждения.", "Confirm the new SSH host key."),false);trust(form,identity);}
         }
     });
+}
+
+pub(crate) fn trust_dialog(identity: &HostIdentity) -> adw::AlertDialog {
+    let alert=adw::AlertDialog::builder().heading(tr!("Новый SSH-сервер", "New SSH Server"))
+        .body(tr_format!("{}:{}\nТип ключа: {}\n{}\n\nСверьте отпечаток с администратором сервера. Авторизация ещё не выполнялась. Приватный ключ не отправляется на сервер. Доверять этому ключу?", "{}:{}\nKey type: {}\n{}\n\nVerify the fingerprint with your server administrator. Trust this key?",identity.host,identity.port,identity.algorithm,identity.fingerprint)).build();
+    alert.add_responses(&[
+        ("cancel", tr!("Отмена", "Cancel")),
+        ("trust", tr!("Доверять этому ключу", "Trust This Key")),
+    ]);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+    alert
 }

@@ -30,8 +30,8 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
         (
             tr!("В разработке", "In development"),
             tr!(
-                "Двусторонняя синхронизация подключений и групп через Nextcloud / WebDAV работает при запуске и по кнопке. При конфликте можно сравнить версии и выбрать нужную. Пароли подключений остаются на устройстве.",
-                "Sync connections and groups both ways via Nextcloud / WebDAV at startup or on demand. Compare conflicting versions and choose which to keep. Connection passwords stay on your device."
+                "Двусторонняя синхронизация подключений и групп через Nextcloud / WebDAV или SFTP / SSH работает при запуске и по кнопке. При конфликте можно сравнить версии и выбрать нужную. Пароли подключений остаются на устройстве.",
+                "Sync connections and groups both ways via Nextcloud / WebDAV or SFTP / SSH at startup or on demand. Compare conflicting versions and choose which to keep. Connection passwords stay on your device."
             ),
         ),
         (

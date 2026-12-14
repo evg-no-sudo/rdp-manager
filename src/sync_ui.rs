@@ -1,16 +1,57 @@
 use crate::{
-    profiles_ui, secrets,
+    profiles_ui, secrets, sftp, sftp_ui,
     store::Store,
-    sync::{self, db_error, Direction, Item, Pending},
+    sync::{self, db_error, Direction, Item, Pending, Transport},
     transfer::Result,
     ui::State,
-    webdav::{Dav, Settings},
+    webdav::{Dav, Settings as WebDav},
 };
 use adw::prelude::*;
 use gtk::{gio, glib};
 use rusqlite::{params, OptionalExtension};
 use std::{collections::BTreeMap, rc::Rc};
 use zeroize::Zeroizing;
+
+// Keep existing WebDAV rows readable.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Settings {
+    Dav(WebDav),
+    Ssh(sftp::Settings),
+}
+
+impl Settings {
+    fn source(&self) -> String {
+        match self {
+            Self::Dav(d) => sync::source(d),
+            Self::Ssh(s) => {
+                use sha2::{Digest, Sha256};
+                format!(
+                    "ssh:{:x}",
+                    Sha256::digest(format!(
+                        "{}\0{}\0{}\0{}",
+                        s.host, s.port, s.username, s.directory
+                    ))
+                )
+            }
+        }
+    }
+
+    fn same_credentials(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ssh(a), Self::Ssh(b)) => a.same_location(b),
+            (Self::Dav(a), Self::Dav(b)) => sync::source(a) == sync::source(b),
+            _ => false,
+        }
+    }
+
+    fn has_secret(&self) -> bool {
+        match self {
+            Self::Dav(_) => true,
+            Self::Ssh(s) => s.secret_saved,
+        }
+    }
+}
 
 struct SyncConfig {
     settings: Settings,
@@ -33,10 +74,15 @@ impl Store {
         let Some((json, on_start, last, status)) = row else {
             return Ok(None);
         };
-        let settings: Settings = serde_json::from_str(&json).map_err(db_error)?;
-        Settings::new(&settings.directory, &settings.username)?;
-        if !glib::uuid_string_is_valid(&settings.uid) {
-            return Err(db_error("config"));
+        let mut settings: Settings = serde_json::from_str(&json).map_err(db_error)?;
+        match &mut settings {
+            Settings::Dav(d) => {
+                WebDav::new(&d.directory, &d.username)?;
+                if !glib::uuid_string_is_valid(&d.uid) {
+                    return Err(db_error("config"));
+                }
+            }
+            Settings::Ssh(s) => s.validate()?,
         }
         Ok(Some(SyncConfig {
             settings,
@@ -65,24 +111,51 @@ impl Store {
 }
 
 fn key(settings: &Settings, kind: &str) -> String {
-    format!("sync:{}:{}:{kind}", settings.uid, sync::source(settings))
+    match settings {
+        Settings::Dav(d) => format!("sync:{}:{}:{kind}", d.uid, settings.source()),
+        Settings::Ssh(s) => format!(
+            "sync:{}:{}:{:?}:{}:{kind}",
+            s.uid,
+            settings.source(),
+            s.auth,
+            s.key_file
+        ),
+    }
 }
 async fn forget(settings: &Settings) -> Result<()> {
     for kind in ["master", "app"] {
-        secrets::clear_webdav(&key(settings, kind)).await?;
+        let id = key(settings, kind);
+        match settings {
+            Settings::Dav(_) => secrets::clear_webdav(&id).await?,
+            Settings::Ssh(_) => secrets::clear_sftp(&id).await?,
+        }
+    }
+    Ok(())
+}
+async fn save_secret(settings: &Settings, kind: &str, value: &str) -> Result<()> {
+    let id = key(settings, kind);
+    match settings {
+        Settings::Dav(_) => secrets::store_webdav(&id, value).await?,
+        Settings::Ssh(_) => secrets::store_sftp(&id, value).await?,
     }
     Ok(())
 }
 async fn credentials(settings: &Settings, kind: &str) -> Result<Zeroizing<String>> {
-    secrets::lookup_webdav(&key(settings, kind))
-        .await?
-        .ok_or_else(|| {
-            tr!(
-                "Введите пароли для синхронизации.",
-                "Enter your sync passwords."
-            )
-            .into()
-        })
+    if kind == "app" && !settings.has_secret() {
+        return Ok(Zeroizing::new(String::new()));
+    }
+    let id = key(settings, kind);
+    match settings {
+        Settings::Dav(_) => secrets::lookup_webdav(&id).await?,
+        Settings::Ssh(_) => secrets::lookup_sftp(&id).await?,
+    }
+    .ok_or_else(|| {
+        tr!(
+            "Введите пароли для синхронизации.",
+            "Enter your sync passwords."
+        )
+        .into()
+    })
 }
 
 fn busy() -> String {
@@ -97,19 +170,55 @@ fn interrupted() -> String {
 }
 async fn prepare(
     store: &Store,
+    parent: Option<&adw::Dialog>,
     settings: Settings,
     token: Zeroizing<String>,
     master: Zeroizing<String>,
 ) -> Result<Pending> {
-    if token == master {
+    if master.chars().count() < 12 || master.len() > 1024 || token == master {
         return Err(tr!(
-            "Задайте мастер-пароль, отличный от пароля WebDAV.",
-            "Use a master password different from your WebDAV password."
+            "Задайте отдельный мастер-пароль от 12 символов до 1024 байт.",
+            "Choose a separate master password of at least 12 characters and at most 1024 bytes."
         )
         .into());
     }
-    let local = store.sync_local(&sync::source(&settings))?;
-    gio::spawn_blocking(move || Pending::prepare(local, Dav::new(settings, token)?, master))
+    let local = store.sync_local(&settings.source())?;
+    let transport = match settings {
+        Settings::Dav(d) => gio::spawn_blocking(move || Dav::new(d, token).map(Transport::WebDav))
+            .await
+            .map_err(|_| interrupted())??,
+        Settings::Ssh(s) => {
+            let pinned = store.sftp_host_key(&s.host, s.port).map_err(db_error)?;
+            let connect = |pin| {
+                let s = s.clone();
+                let secret = token.clone();
+                gio::spawn_blocking(move || sftp::Remote::connect(s, secret, pin))
+            };
+            let remote = match connect(pinned).await.map_err(|_| interrupted())? {
+                Ok(remote) => remote,
+                Err(sftp::Failure::UnknownHost(identity)) => {
+                    let Some(parent) = parent else {
+                        return Err(sftp::Failure::UnknownHost(identity).into());
+                    };
+                    let alert = sftp_ui::trust_dialog(&identity);
+                    if alert.choose_future(parent).await != "trust" {
+                        return Err(
+                            tr!("Ключ SSH не подтверждён.", "SSH host key not confirmed.").into(),
+                        );
+                    }
+                    store
+                        .trust_sftp_host(&identity.host, identity.port, &identity.key)
+                        .map_err(db_error)?;
+                    connect(Some(identity.key))
+                        .await
+                        .map_err(|_| interrupted())??
+                }
+                Err(e) => return Err(e.into()),
+            };
+            Transport::Sftp(remote)
+        }
+    };
+    gio::spawn_blocking(move || Pending::prepare(local, transport, master))
         .await
         .map_err(|_| interrupted())?
 }
@@ -142,7 +251,7 @@ pub fn start(state: &Rc<State>) {
         return;
     }
     let state = state.clone();
-    let Some(lock) = state.operation("sync-nextcloud") else {
+    let Some(lock) = state.operation("profile-sync") else {
         return;
     };
     glib::MainContext::default().spawn_local(async move {
@@ -151,11 +260,11 @@ pub fn start(state: &Rc<State>) {
             let settings = config.settings;
             let token = credentials(&settings, "app").await?;
             let master = credentials(&settings, "master").await?;
-            let pending = prepare(&state.store, settings, token, master).await?;
+            let pending = prepare(&state.store, None, settings, token, master).await?;
             if pending.plan.needs_review() {
                 return Err(tr!(
-                    "Требуется просмотр изменений в меню Nextcloud.",
-                    "Review changes in the Nextcloud menu."
+                    "Требуется просмотр изменений в меню синхронизации.",
+                    "Review changes in the sync menu."
                 )
                 .to_owned());
             }
@@ -340,6 +449,8 @@ async fn review(parent: &adw::Dialog, pending: &Pending) -> Result<Option<BTreeM
 }
 
 struct Form {
+    backend: gtk::DropDown,
+    ssh: sftp_ui::SshFields,
     state: Rc<State>,
     dialog: glib::WeakRef<adw::Dialog>,
     root: glib::WeakRef<gtk::Box>,
@@ -356,7 +467,7 @@ struct Form {
 impl Form {
     async fn run(&self, parent: &adw::Dialog, disable: bool) -> Result<String> {
         let state = &self.state;
-        let _lock = state.operation("sync-nextcloud").ok_or_else(busy)?;
+        let _lock = state.operation("profile-sync").ok_or_else(busy)?;
         let old = state.store.sync_config()?;
         if disable {
             if let Some(old) = old {
@@ -370,12 +481,18 @@ impl Form {
             }
             return Ok(tr!("Автосинхронизация выключена.", "Automatic sync disabled.").into());
         }
-        let settings = Settings::new(&self.directory.text(), &self.user.text())?;
-        let source = sync::source(&settings);
+        let (mut settings, mut token) = if self.backend.selected() == 1 {
+            (Settings::Ssh(self.ssh.settings()?), self.ssh.secret())
+        } else {
+            (
+                Settings::Dav(WebDav::new(&self.directory.text(), &self.user.text())?),
+                Zeroizing::new(self.token.text().to_string()),
+            )
+        };
+        let empty_token = token.is_empty();
         let same = old
             .as_ref()
-            .filter(|s| s.on_start && sync::source(&s.settings) == source);
-        let mut token = Zeroizing::new(self.token.text().to_string());
+            .filter(|s| s.on_start && s.settings.same_credentials(&settings));
         let mut master = Zeroizing::new(self.master.text().to_string());
         if let Some(current) = same {
             if token.is_empty() {
@@ -385,14 +502,30 @@ impl Form {
                 master = credentials(&current.settings, "master").await?;
             }
         }
-        if token.is_empty() {
-            if let Ok(Some(existing)) = Settings::load() {
-                if sync::source(&existing) == source {
-                    if let Some(saved) = secrets::lookup_webdav(&existing.uid).await? {
-                        token = saved;
+        if token.is_empty() && same.is_none() {
+            match &settings {
+                Settings::Dav(d) => {
+                    if let Ok(Some(existing)) = WebDav::load() {
+                        if sync::source(&existing) == sync::source(d) {
+                            if let Some(saved) = secrets::lookup_webdav(&existing.uid).await? {
+                                token = saved;
+                            }
+                        }
+                    }
+                }
+                Settings::Ssh(s) => {
+                    if let Ok(Some(existing)) = sftp::Settings::load() {
+                        if existing.secret_saved && existing.same_login(s) {
+                            if let Some(saved) = secrets::lookup_sftp(&existing.uid).await? {
+                                token = saved;
+                            }
+                        }
                     }
                 }
             }
+        }
+        if let Settings::Ssh(s) = &mut settings {
+            s.secret_saved = self.startup.is_active() && !token.is_empty();
         }
         if !self.master.text().is_empty() && master.as_str() != self.repeat.text().as_str() {
             return Err(tr!(
@@ -404,6 +537,7 @@ impl Form {
         let on_start = self.startup.is_active();
         let pending = prepare(
             &state.store,
+            Some(parent),
             settings.clone(),
             token.clone(),
             master.clone(),
@@ -413,11 +547,7 @@ impl Form {
             return Ok(tr!("Синхронизация отменена.", "Sync canceled.").into());
         };
         let result = apply(state, pending, choices).await?;
-        if on_start
-            && same.is_some()
-            && self.token.text().is_empty()
-            && self.master.text().is_empty()
-        {
+        if on_start && same.is_some() && empty_token && self.master.text().is_empty() {
             state.store.record_sync(&result);
             self.repeat.set_text("");
             return Ok(result);
@@ -425,8 +555,10 @@ impl Form {
         if on_start {
             // Rotate the local keyring identifiers only after a successful exchange.
             let saved = async {
-                secrets::store_webdav(&key(&settings, "app"), &token).await?;
-                secrets::store_webdav(&key(&settings, "master"), &master).await?;
+                if settings.has_secret() {
+                    save_secret(&settings, "app", &token).await?;
+                }
+                save_secret(&settings, "master", &master).await?;
                 state.store.configure(&settings, on_start)
             }
             .await;
@@ -441,6 +573,7 @@ impl Form {
             state.store.configure(&settings, false)?;
         }
         state.store.record_sync(&result);
+        self.ssh.clear();
         self.token.set_text("");
         self.master.set_text("");
         self.repeat.set_text("");
@@ -479,10 +612,7 @@ impl Form {
 
 pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     let dialog = adw::Dialog::builder()
-        .title(tr!(
-            "Синхронизация Nextcloud / WebDAV",
-            "Nextcloud / WebDAV Sync"
-        ))
+        .title(tr!("Синхронизация подключений", "Profile Sync"))
         .content_width(590)
         .content_height(680)
         .build();
@@ -501,10 +631,23 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
             None
         }
     };
-    let initial = sync_config
-        .as_ref()
-        .map(|s| s.settings.clone())
-        .or_else(|| Settings::load().ok().flatten());
+    let mut initial = WebDav::load().ok().flatten();
+    let mut ssh_config = sftp::Settings::load().ok().flatten();
+    let backend = gtk::DropDown::from_strings(&["Nextcloud / WebDAV", "SFTP / SSH"]);
+    if let Some(c) = &sync_config {
+        match &c.settings {
+            Settings::Dav(d) => initial = Some(d.clone()),
+            Settings::Ssh(s) => {
+                ssh_config = Some(s.clone());
+                backend.set_selected(1);
+            }
+        }
+    }
+    body.append(&backend);
+    body.append(&label(tr!(
+        "После подтверждения выбранное хранилище станет единственным источником синхронизации всех подключений и групп.",
+        "After confirmation, the selected storage becomes the only sync source for all connections and groups."
+    )));
     let group = adw::PreferencesGroup::builder()
         .title(tr!("Все подключения и группы", "All connections and groups"))
         .description(tr!(
@@ -529,6 +672,15 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     group.add(&user);
     group.add(&token);
     body.append(&group);
+    let ssh_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let ssh = sftp_ui::SshFields::new(parent, &ssh_box, ssh_config.as_ref(), false);
+    body.append(&ssh_box);
+    let switch = move |dropdown: &gtk::DropDown| {
+        group.set_visible(dropdown.selected() == 0);
+        ssh_box.set_visible(dropdown.selected() == 1);
+    };
+    switch(&backend);
+    backend.connect_selected_notify(switch);
     let encryption = adw::PreferencesGroup::builder()
         .title(tr!("Шифрование", "Encryption"))
         .description(tr!(
@@ -567,8 +719,8 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     body.append(&startup);
     body.append(&disable);
     body.append(&label(tr!(
-        "Для запуска без ввода паролей оба пароля сохраняются в Secret Service. Конфликты, удаление на этом ПК и смена адреса требуют ручной проверки.",
-        "Startup sync saves both passwords in Secret Service. Conflicts, local deletions and destination changes require manual review."
+        "Для запуска без ввода паролей секреты сохраняются в Secret Service. Конфликты, удаление на этом ПК и смена адреса требуют ручной проверки.",
+        "Startup sync saves credentials in Secret Service. Conflicts, local deletions and destination changes require manual review."
     )));
     root.append(
         &gtk::ScrolledWindow::builder()
@@ -586,6 +738,8 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
         root.append(widget);
     }
     let form = Rc::new(Form {
+        backend,
+        ssh,
         state,
         dialog: dialog.downgrade(),
         root: root.downgrade(),

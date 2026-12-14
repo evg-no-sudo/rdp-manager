@@ -314,9 +314,30 @@ impl Plan {
     }
 }
 
+pub enum Transport {
+    WebDav(Dav),
+    Sftp(crate::sftp::Remote),
+}
+
+impl Transport {
+    fn read_sync(&self) -> Result<Option<(String, Vec<u8>)>> {
+        match self {
+            Self::WebDav(d) => d.read_sync(),
+            Self::Sftp(s) => s.read_sync(),
+        }
+    }
+
+    fn write_sync(&self, tag: Option<&str>, revision: u64, bytes: Vec<u8>) -> Result<()> {
+        match self {
+            Self::WebDav(d) => d.write_sync(tag, bytes),
+            Self::Sftp(s) => s.write_sync(tag, revision, bytes),
+        }
+    }
+}
+
 pub struct Pending {
     pub plan: Plan,
-    dav: Dav,
+    transport: Transport,
     master: Zeroizing<String>,
 }
 pub struct Published(Local, Document);
@@ -326,7 +347,7 @@ impl Published {
     }
 }
 impl Pending {
-    pub fn prepare(local: Local, dav: Dav, master: Zeroizing<String>) -> Result<Self> {
+    pub fn prepare(local: Local, transport: Transport, master: Zeroizing<String>) -> Result<Self> {
         if master.chars().count() < 12 || master.len() > 1024 {
             return Err(tr!(
                 "Мастер-пароль должен содержать не менее 12 символов и не более 1024 байт.",
@@ -334,8 +355,16 @@ impl Pending {
             )
             .into());
         }
-        let (tag, remote) = match dav.read_sync()? {
-            Some((tag, bytes)) => (Some(tag), transfer::unseal(&bytes, &master, MAGIC)?),
+        let (tag, remote) = match transport.read_sync()? {
+            Some((tag, bytes)) => {
+                let doc: Document = transfer::unseal(&bytes, &master, MAGIC)?;
+                if matches!(transport, Transport::Sftp(_))
+                    && !tag.starts_with(&format!("{}:", doc.revision))
+                {
+                    return Err(invalid());
+                }
+                (Some(tag), doc)
+            }
             None if local.base.is_some() => {
                 return Err(tr!(
                     "Файл синхронизации исчез с сервера. Локальные данные сохранены.",
@@ -355,7 +384,7 @@ impl Pending {
         };
         Ok(Self {
             plan: Plan::merge(local, remote, tag)?,
-            dav,
+            transport,
             master,
         })
     }
@@ -369,8 +398,9 @@ impl Pending {
         let doc = self.plan.resolve(&choices)?;
         if doc != self.plan.remote {
             let bytes = transfer::seal(&doc, &self.master, MAGIC)?;
-            self.dav.write_sync(self.plan.tag.as_deref(), bytes)?;
-        } else if self.dav.read_sync()?.map(|(tag, _)| tag) != self.plan.tag {
+            self.transport
+                .write_sync(self.plan.tag.as_deref(), doc.revision, bytes)?;
+        } else if self.transport.read_sync()?.map(|(tag, _)| tag) != self.plan.tag {
             return Err(stale());
         }
         Ok(Published(self.plan.local, doc))
@@ -521,22 +551,74 @@ mod tests {
         let settings = Settings::new(&std::env::var("RDPM_QA_DAV").unwrap(), "qa").unwrap();
         let source = source(&settings);
         let dav = || {
-            Dav::new(
-                settings.clone(),
-                Zeroizing::new(
-                    std::fs::read_to_string(std::env::var("RDPM_QA_TOKEN_FILE").unwrap())
-                        .unwrap()
-                        .trim()
-                        .into(),
-                ),
+            Transport::WebDav({
+                Dav::new(
+                    settings.clone(),
+                    Zeroizing::new(
+                        std::fs::read_to_string(std::env::var("RDPM_QA_TOKEN_FILE").unwrap())
+                            .unwrap()
+                            .trim()
+                            .into(),
+                    ),
+                )
+                .unwrap()
+            })
+        };
+        two_devices(source, dav);
+    }
+
+    #[test]
+    #[ignore = "Run scripts/test-sftp.sh"]
+    fn sftp_live_two_devices() {
+        use crate::sftp::{Auth, Remote, Settings};
+        use base64::Engine;
+        let root = std::path::PathBuf::from(std::env::var("RDP_MANAGER_SFTP_FIXTURE").unwrap());
+        assert!(root.to_string_lossy().starts_with("/tmp/rdp-manager-sftp."));
+        let folder = root.join("sync");
+        std::fs::create_dir(&folder).unwrap();
+        let public = std::fs::read_to_string(root.join("host.pub")).unwrap();
+        let pin = base64::engine::general_purpose::STANDARD
+            .decode(public.split_whitespace().nth(1).unwrap())
+            .unwrap();
+        let config = Settings {
+            uid: gtk::glib::uuid_string_random().into(),
+            host: "127.0.0.1".into(),
+            port: std::env::var("RDP_MANAGER_SFTP_PORT")
+                .unwrap()
+                .parse()
+                .unwrap(),
+            username: std::env::var("RDP_MANAGER_SFTP_USER").unwrap(),
+            directory: folder.to_string_lossy().into(),
+            auth: Auth::KeyFile,
+            key_file: root.join("client").to_string_lossy().into(),
+            secret_saved: false,
+        };
+        let open = || {
+            Remote::connect(
+                config.clone(),
+                Zeroizing::new(String::new()),
+                Some(pin.clone()),
             )
             .unwrap()
         };
+        two_devices("ssh-qa".into(), || Transport::Sftp(open()));
+        let remote = open();
+        assert!(remote.list().unwrap().is_empty());
+        let before = remote.read_sync().unwrap().unwrap();
+        std::fs::write(folder.join(".rdp-manager-incomplete.tmp"), b"partial").unwrap();
+        assert_eq!(remote.read_sync().unwrap().unwrap().0, before.0);
+        // Even a writer that passed its check cannot overwrite an existing revision.
+        let n = before.0.split_once(':').unwrap().0.parse().unwrap();
+        assert!(remote.write_sync(Some(&before.0), n, vec![0]).is_err());
+        assert_eq!(remote.read_sync().unwrap().unwrap().0, before.0);
+    }
+
+    fn two_devices(source: String, open: impl Fn() -> Transport) {
         let master = "isolated sync test key";
         let fetch = |s: &Store| {
             Pending::prepare(
                 s.sync_local(&source).unwrap(),
-                dav(),
+                open(),
                 Zeroizing::new(master.into()),
             )
             .unwrap()
@@ -557,7 +639,7 @@ mod tests {
         assert_eq!(b.profiles().unwrap().len(), 1);
         assert!(Pending::prepare(
             b.sync_local(&source).unwrap(),
-            dav(),
+            open(),
             Zeroizing::new("incorrect testing key".into())
         )
         .is_err());
