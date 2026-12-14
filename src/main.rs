@@ -12,6 +12,8 @@ mod secrets;
 mod sftp;
 mod sftp_ui;
 mod store;
+mod sync;
+mod sync_ui;
 mod transfer;
 mod transfer_ui;
 mod ui;
@@ -135,7 +137,11 @@ fn main() -> gtk::glib::ExitCode {
             window.present();
         } else {
             match store::Store::open_default() {
-                Ok(store) => ui::create_window(app, ui::State::new(store)).0.present(),
+                Ok(store) => {
+                    let state = ui::State::new(store);
+                    ui::create_window(app, state.clone()).0.present();
+                    sync_ui::start(&state);
+                }
                 Err(error) => {
                     let window = adw::ApplicationWindow::builder()
                         .application(app)

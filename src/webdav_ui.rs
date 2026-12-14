@@ -62,7 +62,7 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     body.set_margin_start(16);
     body.set_margin_end(16);
     let notice = gtk::Label::builder().wrap(true).xalign(0.0)
-        .label(tr!("Ручной зашифрованный обмен наборами. Пароли RDP не отправляются. Каждый экспорт создаёт новый набор; автоматического слияния и переноса удалений пока нет. Сначала создайте отдельную папку в Nextcloud и укажите её WebDAV URL.", "Exchange encrypted bundles. Create a separate Nextcloud folder and enter its WebDAV URL. RDP passwords stay on this computer.")).build();
+        .label(tr!("Ручной зашифрованный обмен наборами. Пароли RDP не отправляются. Каждый экспорт создаёт новый набор; для двусторонней синхронизации используйте отдельный пункт меню. Сначала создайте отдельную папку в Nextcloud и укажите её WebDAV URL.", "Exchange encrypted bundles. Create a separate Nextcloud folder and enter its WebDAV URL. RDP passwords stay on this computer.")).build();
     body.append(&notice);
     let settings = Settings::load();
     let saved = settings.as_ref().ok().and_then(|value| value.clone());

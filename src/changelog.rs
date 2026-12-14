@@ -28,6 +28,13 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
+            tr!("В разработке", "In development"),
+            tr!(
+                "Двусторонняя синхронизация подключений и групп через Nextcloud / WebDAV работает при запуске и по кнопке. При конфликте можно сравнить версии и выбрать нужную. Пароли подключений остаются на устройстве.",
+                "Sync connections and groups both ways via Nextcloud / WebDAV at startup or on demand. Compare conflicting versions and choose which to keep. Connection passwords stay on your device."
+            ),
+        ),
+        (
             "1.0.0-rc.1",
             tr!(
                 "После обновления AppImage сохраняет способ запуска. Если вы запустили клиент без FUSE с параметром --appimage-extract-and-run, при перезапуске он снова распакует образ.",

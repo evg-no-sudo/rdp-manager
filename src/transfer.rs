@@ -115,7 +115,7 @@ struct Bundle {
     profiles: Vec<PortableProfile>,
 }
 
-fn validate(profiles: &[PortableProfile]) -> Result<()> {
+pub(crate) fn validate(profiles: &[PortableProfile]) -> Result<()> {
     if profiles.len() > 10_000 {
         return Err(tr!(
             "В наборе более 10000 профилей.",
@@ -189,23 +189,28 @@ pub fn encrypt(profiles: Vec<PortableProfile>, password: &str) -> Result<Vec<u8>
         .into());
     }
     validate(&profiles)?;
-    let plaintext = Zeroizing::new(
-        serde_json::to_vec(&Bundle {
+    seal(
+        &Bundle {
             version: 1,
             profiles,
-        })
-        .map_err(|_| {
-            tr!(
-                "Не удалось подготовить набор.",
-                "Could not prepare the bundle."
-            )
-        })?,
-    );
+        },
+        password,
+        MAGIC,
+    )
+}
+
+pub(crate) fn seal<T: Serialize>(value: &T, password: &str, magic: &[u8; 8]) -> Result<Vec<u8>> {
+    let plaintext = Zeroizing::new(serde_json::to_vec(value).map_err(|_| {
+        tr!(
+            "Не удалось подготовить набор.",
+            "Could not prepare the bundle."
+        )
+    })?);
     if plaintext.len() > MAX_BYTES - HEADER - 16 {
         return Err(tr!("Набор превышает 4 МиБ.", "The bundle exceeds 4 MiB.").into());
     }
     let mut header = [0u8; HEADER];
-    header[..8].copy_from_slice(MAGIC);
+    header[..8].copy_from_slice(magic);
     OsRng.try_fill_bytes(&mut header[8..]).map_err(|_| {
         tr!(
             "Системный генератор случайных чисел недоступен.",
@@ -234,7 +239,24 @@ pub fn encrypt(profiles: Vec<PortableProfile>, password: &str) -> Result<Vec<u8>
 }
 
 pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<PortableProfile>> {
-    if bytes.len() > MAX_BYTES || bytes.len() < HEADER + 16 || &bytes[..8] != MAGIC {
+    let bundle: Bundle = unseal(bytes, password, MAGIC)?;
+    if bundle.version != 1 {
+        return Err(tr!(
+            "Версия набора не поддерживается.",
+            "Unsupported bundle version."
+        )
+        .into());
+    }
+    validate(&bundle.profiles)?;
+    Ok(bundle.profiles)
+}
+
+pub(crate) fn unseal<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    password: &str,
+    magic: &[u8; 8],
+) -> Result<T> {
+    if bytes.len() > MAX_BYTES || bytes.len() < HEADER + 16 || &bytes[..8] != magic {
         return Err(tr!(
             "Неподдерживаемый формат, версия или размер файла.",
             "Unsupported file format, version or size."
@@ -254,21 +276,13 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<PortableProfile>> {
             )
             .map_err(|_| tr!("Неверный мастер-пароль или файл повреждён. Данные не применены.", "The master password is incorrect or the bundle is corrupt. No changes were applied."))?,
     );
-    let bundle: Bundle = serde_json::from_slice(&plaintext).map_err(|_| {
+    serde_json::from_slice(&plaintext).map_err(|_| {
         tr!(
             "Некорректное содержимое набора.",
             "Invalid bundle contents."
         )
-    })?;
-    if bundle.version != 1 {
-        return Err(tr!(
-            "Версия набора не поддерживается.",
-            "Unsupported bundle version."
-        )
-        .into());
-    }
-    validate(&bundle.profiles)?;
-    Ok(bundle.profiles)
+        .to_owned()
+    })
 }
 
 /// Publish immutable exports: no shared file is overwritten by concurrent devices.

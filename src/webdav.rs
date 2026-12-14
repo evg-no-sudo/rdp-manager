@@ -433,6 +433,64 @@ fn parse_listing(base: &Url, bytes: &[u8]) -> Result<Vec<Snapshot>> {
     Ok(result)
 }
 
+impl Dav {
+    fn sync_url(&self) -> Url {
+        self.base
+            .join("rdp-sync-v1.rdpm")
+            .expect("validated HTTPS base URL")
+    }
+
+    pub fn read_sync(&self) -> Result<Option<(String, Vec<u8>)>> {
+        let response = self
+            .request(Method::GET, self.sync_url())
+            .header("Cache-Control", "no-cache")
+            .send()
+            .map_err(network_error)?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::OK => {
+                let tag = response
+                    .headers()
+                    .get("ETag")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|s| {
+                        s.len() > 2
+                            && s.starts_with('"')
+                            && s.ends_with('"')
+                            && !s[1..s.len() - 1].contains('"')
+                    })
+                    .ok_or(tr!(
+                        "WebDAV не вернул надёжный ETag. Синхронизация остановлена.",
+                        "WebDAV did not return a strong ETag. Sync stopped."
+                    ))?
+                    .to_owned();
+                Ok(Some((tag, bounded(response, transfer::MAX_BYTES)?)))
+            }
+            status => Err(status_error(status)),
+        }
+    }
+
+    pub fn write_sync(&self, tag: Option<&str>, bytes: Vec<u8>) -> Result<()> {
+        let request = self
+            .request(Method::PUT, self.sync_url())
+            .header("Content-Type", "application/octet-stream");
+        let request = match tag {
+            Some(tag) => request.header("If-Match", tag),
+            None => request.header("If-None-Match", "*"),
+        };
+        let response = request.body(bytes).send().map_err(network_error)?;
+        match response.status() {
+            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::PRECONDITION_FAILED => Err(tr!(
+                "Данные на сервере изменились. Повторите синхронизацию.",
+                "Remote data changed. Sync again."
+            )
+            .into()),
+            status => Err(status_error(status)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

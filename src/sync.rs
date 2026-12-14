@@ -1,0 +1,614 @@
+//! Three-way merge against the last committed common state, independent of clocks.
+use crate::{
+    store::{SessionOptions, Store},
+    transfer::{self, PortableProfile, Result},
+    webdav::{Dav, Settings},
+};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroizing;
+
+const MAGIC: &[u8; 8] = b"RDPMSYN1";
+
+pub fn source(settings: &Settings) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0{}", settings.directory, settings.username))
+    )
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub profile: PortableProfile,
+    pub keyboard_layout: u32,
+    pub quality: u32,
+    pub resolution: u32,
+    pub gateway_host: String,
+    pub gateway_port: u16,
+    pub gateway_username: String,
+    pub audio_playback: bool,
+}
+
+impl Item {
+    fn options(&self, local: SessionOptions) -> SessionOptions {
+        SessionOptions {
+            keyboard_layout: self.keyboard_layout,
+            quality: self.quality,
+            resolution: self.resolution,
+            gateway_host: self.gateway_host.clone(),
+            gateway_port: self.gateway_port,
+            gateway_username: self.gateway_username.clone(),
+            audio_playback: self.audio_playback,
+            ..local
+        }
+    }
+
+    fn destination(&self) -> (&str, u16, &str, &str, &str, u16, &str) {
+        (
+            &self.profile.host,
+            self.profile.port,
+            &self.profile.domain,
+            &self.profile.username,
+            &self.gateway_host,
+            self.gateway_port,
+            &self.gateway_username,
+        )
+    }
+}
+
+// None is an explicit tombstone. An absent key has never been synchronized.
+type Records = BTreeMap<String, Option<Item>>;
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    id: String,
+    revision: u64,
+    records: Records,
+}
+
+fn invalid() -> String {
+    tr!("Некорректный файл синхронизации.", "Invalid sync file.").into()
+}
+fn stale() -> String {
+    tr!(
+        "Данные изменились. Повторите синхронизацию.",
+        "Data changed. Sync again."
+    )
+    .into()
+}
+impl Document {
+    fn validate(&self) -> Result<()> {
+        if self.version != 1
+            || !gtk::glib::uuid_string_is_valid(&self.id)
+            || self.records.len() > 10000
+        {
+            return Err(invalid());
+        }
+        let mut profiles = Vec::new();
+        for (uid, value) in &self.records {
+            if !gtk::glib::uuid_string_is_valid(uid) {
+                return Err(invalid());
+            }
+            if let Some(item) = value {
+                if uid != &item.profile.uid
+                    || item.profile.folder.is_none()
+                    || item.gateway_username.len() > 4096
+                    || item.gateway_username.chars().any(char::is_control)
+                {
+                    return Err(invalid());
+                }
+                item.options(SessionOptions::default())
+                    .validate()
+                    .map_err(|_| invalid())?;
+                profiles.push(item.profile.clone());
+            }
+        }
+        transfer::validate(&profiles)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Local {
+    source: String,
+    base: Option<Document>,
+    records: Records,
+}
+pub fn db_error(_: impl std::fmt::Display) -> String {
+    tr!(
+        "Не удалось прочитать или сохранить данные синхронизации в SQLite.",
+        "Could not read or save sync data in SQLite."
+    )
+    .into()
+}
+
+impl Store {
+    pub fn sync_local(&self, source: &str) -> Result<Local> {
+        let base: Option<String> = self
+            .0
+            .query_row(
+                "SELECT document FROM sync_baselines WHERE source=?1",
+                [source],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let base = base
+            .map(|s| serde_json::from_str::<Document>(&s))
+            .transpose()
+            .map_err(db_error)?;
+        let folders = self.profile_folders().map_err(db_error)?;
+        let mut records = Records::new();
+        for p in self.profiles().map_err(db_error)? {
+            let o = self.session_options(&p.uid).map_err(db_error)?;
+            let mut profile = PortableProfile::from(&p);
+            profile.folder = Some(folders.get(&p.uid).cloned().unwrap_or_default());
+            records.insert(
+                p.uid,
+                Some(Item {
+                    profile,
+                    keyboard_layout: o.keyboard_layout,
+                    quality: o.quality,
+                    resolution: o.resolution,
+                    gateway_host: o.gateway_host,
+                    gateway_port: o.gateway_port,
+                    gateway_username: o.gateway_username,
+                    audio_playback: o.audio_playback,
+                }),
+            );
+        }
+        Ok(Local {
+            source: source.into(),
+            base,
+            records,
+        })
+    }
+
+    fn apply_sync(&self, local: &Local, doc: &Document) -> Result<()> {
+        let tx = self.0.unchecked_transaction().map_err(db_error)?;
+        if self.sync_local(&local.source)? != *local {
+            return Err(stale());
+        }
+        let ids: BTreeMap<_, _> = self
+            .profiles()
+            .map_err(db_error)?
+            .into_iter()
+            .map(|p| (p.uid, p.id))
+            .collect();
+        for (uid, value) in &doc.records {
+            if local.records.get(uid).and_then(Option::as_ref) == value.as_ref() {
+                continue;
+            }
+            if let Some(item) = value {
+                let mut p = item.profile.profile();
+                p.id = ids.get(uid).copied().flatten();
+                let options = item.options(self.session_options(uid).map_err(db_error)?);
+                self.write_profile(&p, &options, item.profile.folder.as_deref())
+                    .map_err(db_error)?;
+            } else {
+                tx.execute("DELETE FROM profiles WHERE uid=?1", [uid])
+                    .map_err(db_error)?;
+            }
+        }
+        tx.execute("INSERT INTO sync_baselines(source,document) VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET document=excluded.document",
+            params![local.source,serde_json::to_string(doc).map_err(db_error)?]).map_err(db_error)?;
+        tx.commit().map_err(db_error)
+    }
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum Direction {
+    Upload,
+    Download,
+    Conflict,
+}
+pub struct Change<'a> {
+    pub uid: &'a str,
+    pub local: Option<&'a Item>,
+    pub remote: Option<&'a Item>,
+    pub previous: Option<&'a Item>,
+    pub direction: Direction,
+}
+
+pub struct Plan {
+    local: Local,
+    remote: Document,
+    tag: Option<String>,
+}
+impl Plan {
+    fn merge(local: Local, remote: Document, tag: Option<String>) -> Result<Self> {
+        remote.validate()?;
+        if let Some(base) = &local.base {
+            if base.id != remote.id
+                || remote.revision < base.revision
+                || (remote.revision == base.revision && base != &remote)
+                || base
+                    .records
+                    .keys()
+                    .any(|id| !remote.records.contains_key(id))
+            {
+                return Err(tr!("Файл синхронизации заменён или восстановлен из старой версии. Изменения не применены.","Sync file replaced or rolled back. No changes applied.").into());
+            }
+        }
+        Ok(Self { local, remote, tag })
+    }
+
+    pub fn initial(&self) -> bool {
+        self.local.base.is_none()
+    }
+    pub fn changes(&self) -> Vec<Change<'_>> {
+        let mut changes = Vec::new();
+        let keys: BTreeSet<_> = self
+            .local
+            .records
+            .keys()
+            .chain(self.remote.records.keys())
+            .collect();
+        for uid in keys {
+            let base = self.local.base.as_ref().and_then(|b| b.records.get(uid));
+            let previous = base.and_then(Option::as_ref);
+            let local = self.local.records.get(uid).and_then(Option::as_ref);
+            let remote = self.remote.records.get(uid).and_then(Option::as_ref);
+            if local == remote {
+                continue;
+            }
+            let direction = if local == previous {
+                Direction::Download
+            } else if remote == previous
+                && (previous.is_some() || !self.remote.records.contains_key(uid))
+            {
+                Direction::Upload
+            } else {
+                Direction::Conflict
+            };
+            changes.push(Change {
+                uid,
+                local,
+                remote,
+                previous,
+                direction,
+            });
+        }
+        changes
+    }
+
+    pub fn needs_review(&self) -> bool {
+        self.initial()
+            || self.changes().iter().any(|c| match c.direction {
+                Direction::Conflict => true,
+                Direction::Download => match (c.local, c.remote) {
+                    (Some(a), Some(b)) => a.destination() != b.destination(),
+                    (_, None) => true,
+                    (None, Some(_)) => self
+                        .local
+                        .base
+                        .as_ref()
+                        .is_some_and(|b| b.records.contains_key(c.uid)),
+                },
+                Direction::Upload => false,
+            })
+    }
+
+    fn resolve(&self, choices: &BTreeMap<String, bool>) -> Result<Document> {
+        let mut doc = self.remote.clone();
+        for c in self.changes() {
+            let upload = match c.direction {
+                Direction::Upload => true,
+                Direction::Download => false,
+                Direction::Conflict => *choices
+                    .get(c.uid)
+                    .ok_or(tr!("Разрешите каждый конфликт.", "Resolve each conflict."))?,
+            };
+            if upload {
+                doc.records.insert(c.uid.into(), c.local.cloned());
+            }
+        }
+        if doc != self.remote || self.tag.is_none() {
+            doc.revision = doc.revision.checked_add(1).ok_or_else(invalid)?;
+        }
+        doc.validate()?;
+        Ok(doc)
+    }
+}
+
+pub struct Pending {
+    pub plan: Plan,
+    dav: Dav,
+    master: Zeroizing<String>,
+}
+pub struct Published(Local, Document);
+impl Published {
+    pub fn commit(self, store: &Store) -> Result<()> {
+        store.apply_sync(&self.0, &self.1)
+    }
+}
+impl Pending {
+    pub fn prepare(local: Local, dav: Dav, master: Zeroizing<String>) -> Result<Self> {
+        if master.chars().count() < 12 || master.len() > 1024 {
+            return Err(tr!(
+                "Мастер-пароль должен содержать не менее 12 символов и не более 1024 байт.",
+                "Use at least 12 characters and at most 1024 bytes for the master password."
+            )
+            .into());
+        }
+        let (tag, remote) = match dav.read_sync()? {
+            Some((tag, bytes)) => (Some(tag), transfer::unseal(&bytes, &master, MAGIC)?),
+            None if local.base.is_some() => {
+                return Err(tr!(
+                    "Файл синхронизации исчез с сервера. Локальные данные сохранены.",
+                    "The sync file is missing on the server. Local data was kept."
+                )
+                .into())
+            }
+            None => (
+                None,
+                Document {
+                    version: 1,
+                    id: gtk::glib::uuid_string_random().into(),
+                    revision: 0,
+                    records: Records::new(),
+                },
+            ),
+        };
+        Ok(Self {
+            plan: Plan::merge(local, remote, tag)?,
+            dav,
+            master,
+        })
+    }
+    pub fn check(&self, store: &Store) -> Result<()> {
+        if store.sync_local(&self.plan.local.source)? != self.plan.local {
+            return Err(stale());
+        }
+        Ok(())
+    }
+    pub fn publish(self, choices: BTreeMap<String, bool>) -> Result<Published> {
+        let doc = self.plan.resolve(&choices)?;
+        if doc != self.plan.remote {
+            let bytes = transfer::seal(&doc, &self.master, MAGIC)?;
+            self.dav.write_sync(self.plan.tag.as_deref(), bytes)?;
+        } else if self.dav.read_sync()?.map(|(tag, _)| tag) != self.plan.tag {
+            return Err(stale());
+        }
+        Ok(Published(self.plan.local, doc))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Profile;
+    fn store() -> Store {
+        Store::open(std::path::Path::new(":memory:")).unwrap()
+    }
+    fn add(s: &Store, name: &str) -> Profile {
+        let mut p = Profile {
+            name: name.into(),
+            host: "rdp.example".into(),
+            ..Profile::default()
+        };
+        let opts = SessionOptions {
+            gateway_host: "gw.example".into(),
+            gateway_username: "alice".into(),
+            shared_folder: "/private/location".into(),
+            legacy_rdp: true,
+            microphone: true,
+            smartcards: true,
+            printers: true,
+            audio_playback: false,
+            ..Default::default()
+        };
+        p.id = Some(s.save_with_folder(&p, &opts, Some("Ops")).unwrap());
+        p
+    }
+
+    #[test]
+    fn encrypted_sync_is_separate_and_device_settings_stay_local() {
+        let a = store();
+        let b = store();
+        let p = add(&a, "First");
+        let doc = Document {
+            version: 1,
+            id: gtk::glib::uuid_string_random().into(),
+            revision: 1,
+            records: a.sync_local("a").unwrap().records,
+        };
+        let json = serde_json::to_string(&doc).unwrap();
+        for key in [
+            "password",
+            "shared_folder",
+            "/private",
+            "microphone",
+            "smartcards",
+            "legacy_rdp",
+            "printers",
+        ] {
+            assert!(!json.contains(key))
+        }
+        let bytes = transfer::seal(&doc, "test-password", MAGIC).unwrap();
+        assert!(transfer::decrypt(&bytes, "test-password").is_err());
+        assert!(transfer::unseal::<Document>(&bytes, "bad", MAGIC).is_err());
+        let doc: Document = transfer::unseal(&bytes, "test-password", MAGIC).unwrap();
+        b.apply_sync(&b.sync_local("a").unwrap(), &doc).unwrap();
+        let o = b.session_options(&p.uid).unwrap();
+        assert!(
+            o.shared_folder.is_empty()
+                && !o.microphone
+                && !o.smartcards
+                && !o.legacy_rdp
+                && !o.audio_playback
+        );
+        assert_eq!(o.gateway_host, "gw.example");
+        assert!(Plan::merge(
+            b.sync_local("a").unwrap(),
+            Document {
+                revision: 0,
+                ..doc.clone()
+            },
+            Some("t".into())
+        )
+        .is_err());
+        let local = b.sync_local("a").unwrap();
+        add(&b, "Another");
+        assert!(b.apply_sync(&local, &doc).is_err());
+        assert_eq!(b.profiles().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn startup_blocks_redirects_and_resurrection_but_merges_independent_edits() {
+        let db = store();
+        let p = add(&db, "One");
+        let q = add(&db, "Two");
+        let local = db.sync_local("qa").unwrap();
+        let mut doc = Document {
+            version: 1,
+            id: gtk::glib::uuid_string_random().into(),
+            revision: 1,
+            records: local.records.clone(),
+        };
+        db.apply_sync(&local, &doc).unwrap();
+        db.save_with_folder(&p, &db.session_options(&p.uid).unwrap(), Some("Edited"))
+            .unwrap();
+        doc.revision += 1;
+        doc.records
+            .get_mut(&q.uid)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .profile
+            .name = "Renamed".into();
+        let plan =
+            |doc| Plan::merge(db.sync_local("qa").unwrap(), doc, Some("tag".into())).unwrap();
+        let clean = plan(doc.clone());
+        assert!(!clean.needs_review());
+        let merged = clean.resolve(&BTreeMap::new()).unwrap();
+        assert_eq!(
+            merged.records[&p.uid]
+                .as_ref()
+                .unwrap()
+                .profile
+                .folder
+                .as_deref(),
+            Some("Edited")
+        );
+        assert_eq!(
+            merged.records[&q.uid].as_ref().unwrap().profile.name,
+            "Renamed"
+        );
+        doc.records
+            .get_mut(&q.uid)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .gateway_host = "changed.example".into();
+        assert!(plan(doc.clone()).needs_review());
+        doc.records.insert(q.uid.clone(), None);
+        let deleted = plan(doc.clone()).resolve(&BTreeMap::new()).unwrap();
+        db.apply_sync(&db.sync_local("qa").unwrap(), &deleted)
+            .unwrap();
+        let mut restored = q;
+        restored.id = None;
+        db.save(&restored).unwrap();
+        assert_eq!(plan(deleted).changes()[0].direction, Direction::Conflict);
+    }
+
+    #[test]
+    #[ignore = "Requires dedicated empty Nextcloud test folder and test credentials"]
+    fn nextcloud_two_devices() {
+        let settings = Settings::new(&std::env::var("RDPM_QA_DAV").unwrap(), "qa").unwrap();
+        let source = source(&settings);
+        let dav = || {
+            Dav::new(
+                settings.clone(),
+                Zeroizing::new(
+                    std::fs::read_to_string(std::env::var("RDPM_QA_TOKEN_FILE").unwrap())
+                        .unwrap()
+                        .trim()
+                        .into(),
+                ),
+            )
+            .unwrap()
+        };
+        let master = "isolated sync test key";
+        let fetch = |s: &Store| {
+            Pending::prepare(
+                s.sync_local(&source).unwrap(),
+                dav(),
+                Zeroizing::new(master.into()),
+            )
+            .unwrap()
+        };
+        let apply = |s: &Store, p: Pending| {
+            p.check(s).unwrap();
+            p.publish(BTreeMap::new()).unwrap().commit(s).unwrap()
+        };
+        let a = store();
+        let b = store();
+        let mut profile = add(&a, "Alpha");
+        add(&b, "Beta");
+        let first = fetch(&a);
+        assert!(first.plan.tag.is_none());
+        let race = fetch(&b);
+        apply(&a, first);
+        assert!(race.publish(BTreeMap::new()).is_err());
+        assert_eq!(b.profiles().unwrap().len(), 1);
+        assert!(Pending::prepare(
+            b.sync_local(&source).unwrap(),
+            dav(),
+            Zeroizing::new("incorrect testing key".into())
+        )
+        .is_err());
+        apply(&b, fetch(&b));
+        apply(&a, fetch(&a));
+        assert_eq!(a.profiles().unwrap().len(), 2);
+        assert!(fetch(&a).plan.changes().is_empty());
+        a.rename_folder("Ops", "Servers").unwrap();
+        b.rename_folder("Ops", "Team").unwrap();
+        let race = fetch(&b);
+        apply(&a, fetch(&a));
+        assert!(race.publish(BTreeMap::new()).is_err());
+        let pending = fetch(&b);
+        assert!(pending.plan.needs_review());
+        assert!(pending.plan.resolve(&BTreeMap::new()).is_err());
+        let choices = pending
+            .plan
+            .changes()
+            .iter()
+            .map(|c| (c.uid.into(), false))
+            .collect();
+        pending.publish(choices).unwrap().commit(&b).unwrap();
+        assert_eq!(b.profile_folders().unwrap()[&profile.uid], "Servers");
+        profile.name = "Edited".into();
+        a.save(&profile).unwrap();
+        let id = b
+            .profiles()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.uid == profile.uid)
+            .unwrap()
+            .id
+            .unwrap();
+        b.delete(id).unwrap();
+        apply(&b, fetch(&b));
+        let conflict = fetch(&a);
+        assert_eq!(conflict.plan.changes()[0].direction, Direction::Conflict);
+        conflict
+            .publish(BTreeMap::from([(profile.uid.clone(), true)]))
+            .unwrap()
+            .commit(&a)
+            .unwrap();
+        apply(&b, fetch(&b));
+        assert_eq!(b.profiles().unwrap().len(), 2);
+        a.delete(profile.id.unwrap()).unwrap();
+        apply(&a, fetch(&a));
+        let removal = fetch(&b);
+        assert!(removal.plan.needs_review());
+        apply(&b, removal);
+        assert_eq!(b.profiles().unwrap().len(), 1);
+        assert!(fetch(&a).plan.changes().is_empty());
+        assert!(fetch(&b).plan.changes().is_empty());
+    }
+}

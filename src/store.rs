@@ -101,7 +101,7 @@ impl Default for SessionOptions {
     }
 }
 impl SessionOptions {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.gateway_port == 0
             || self.gateway_host.len() > 253
             || self
@@ -135,7 +135,7 @@ impl SessionOptions {
     }
 }
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 
 pub struct HistoryEntry {
     pub name: String,
@@ -310,6 +310,8 @@ impl Store {
             )?;
             tx.commit()?;
         }
+        connection.execute_batch("CREATE TABLE IF NOT EXISTS sync_baselines (source TEXT PRIMARY KEY, document TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sync_config (id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL, on_start INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '');")?;
         Ok(Self(connection))
     }
 
@@ -384,6 +386,17 @@ impl Store {
         }
         options.validate()?;
         let transaction = self.0.unchecked_transaction()?;
+        let id = self.write_profile(profile, options, folder)?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    pub(crate) fn write_profile(
+        &self,
+        profile: &Profile,
+        options: &SessionOptions,
+        folder: Option<&str>,
+    ) -> Result<i64> {
         let id = self.save(profile)?;
         self.0.execute("INSERT INTO session_options(profile_uid,keyboard_layout,quality,resolution,shared_folder,smartcards,printers,gateway_host,gateway_port,gateway_username,audio_playback,microphone,legacy_rdp) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
             ON CONFLICT(profile_uid) DO UPDATE SET keyboard_layout=excluded.keyboard_layout,quality=excluded.quality,resolution=excluded.resolution,shared_folder=excluded.shared_folder,smartcards=excluded.smartcards,printers=excluded.printers,gateway_host=excluded.gateway_host,gateway_port=excluded.gateway_port,gateway_username=excluded.gateway_username,audio_playback=excluded.audio_playback,microphone=excluded.microphone,legacy_rdp=excluded.legacy_rdp",
@@ -391,7 +404,6 @@ impl Store {
         if let Some(folder) = folder {
             self.set_profile_folder(&profile.uid, folder)?;
         }
-        transaction.commit()?;
         Ok(id)
     }
 

@@ -1,0 +1,607 @@
+use crate::{
+    profiles_ui, secrets,
+    store::Store,
+    sync::{self, db_error, Direction, Item, Pending},
+    transfer::Result,
+    ui::State,
+    webdav::{Dav, Settings},
+};
+use adw::prelude::*;
+use gtk::{gio, glib};
+use rusqlite::{params, OptionalExtension};
+use std::{collections::BTreeMap, rc::Rc};
+use zeroize::Zeroizing;
+
+struct SyncConfig {
+    settings: Settings,
+    on_start: bool,
+    last: i64,
+    status: String,
+}
+
+impl Store {
+    fn sync_config(&self) -> Result<Option<SyncConfig>> {
+        let row = self
+            .0
+            .query_row(
+                "SELECT source,on_start,last_run,status FROM sync_config WHERE id=1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some((json, on_start, last, status)) = row else {
+            return Ok(None);
+        };
+        let settings: Settings = serde_json::from_str(&json).map_err(db_error)?;
+        Settings::new(&settings.directory, &settings.username)?;
+        if !glib::uuid_string_is_valid(&settings.uid) {
+            return Err(db_error("config"));
+        }
+        Ok(Some(SyncConfig {
+            settings,
+            on_start,
+            last,
+            status,
+        }))
+    }
+    fn configure(&self, settings: &Settings, on_start: bool) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO sync_config(id,source,on_start) VALUES(1,?1,?2)",
+                params![serde_json::to_string(settings).map_err(db_error)?, on_start],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+    fn record_sync(&self, status: &str) {
+        if let Err(e) = self.0.execute(
+            "UPDATE sync_config SET last_run=unixepoch(),status=?1 WHERE id=1",
+            [status],
+        ) {
+            eprintln!("[sync] {e}");
+        }
+    }
+}
+
+fn key(settings: &Settings, kind: &str) -> String {
+    format!("sync:{}:{}:{kind}", settings.uid, sync::source(settings))
+}
+async fn forget(settings: &Settings) -> Result<()> {
+    for kind in ["master", "app"] {
+        secrets::clear_webdav(&key(settings, kind)).await?;
+    }
+    Ok(())
+}
+async fn credentials(settings: &Settings, kind: &str) -> Result<Zeroizing<String>> {
+    secrets::lookup_webdav(&key(settings, kind))
+        .await?
+        .ok_or_else(|| {
+            tr!(
+                "Введите пароли для синхронизации.",
+                "Enter your sync passwords."
+            )
+            .into()
+        })
+}
+
+fn busy() -> String {
+    tr!(
+        "Синхронизация уже выполняется.",
+        "Sync already in progress."
+    )
+    .into()
+}
+fn interrupted() -> String {
+    tr!("Синхронизация прервана.", "Sync interrupted.").into()
+}
+async fn prepare(
+    store: &Store,
+    settings: Settings,
+    token: Zeroizing<String>,
+    master: Zeroizing<String>,
+) -> Result<Pending> {
+    if token == master {
+        return Err(tr!(
+            "Задайте мастер-пароль, отличный от пароля WebDAV.",
+            "Use a master password different from your WebDAV password."
+        )
+        .into());
+    }
+    let local = store.sync_local(&sync::source(&settings))?;
+    gio::spawn_blocking(move || Pending::prepare(local, Dav::new(settings, token)?, master))
+        .await
+        .map_err(|_| interrupted())?
+}
+
+async fn apply(
+    state: &Rc<State>,
+    pending: Pending,
+    choices: BTreeMap<String, bool>,
+) -> Result<String> {
+    pending.check(&state.store)?;
+    let count = pending.plan.changes().len();
+    let result = gio::spawn_blocking(move || pending.publish(choices))
+        .await
+        .map_err(|_| interrupted())??;
+    result.commit(&state.store)?;
+    if count > 0 {
+        profiles_ui::refresh(state);
+    }
+    Ok(tr_format!(
+        "Синхронизация завершена. Изменений: {count}.",
+        "Sync complete. Changes: {count}."
+    ))
+}
+
+pub fn start(state: &Rc<State>) {
+    let Ok(Some(config)) = state.store.sync_config() else {
+        return;
+    };
+    if !config.on_start {
+        return;
+    }
+    let state = state.clone();
+    let Some(lock) = state.operation("sync-nextcloud") else {
+        return;
+    };
+    glib::MainContext::default().spawn_local(async move {
+        let _lock = lock;
+        let result = async {
+            let settings = config.settings;
+            let token = credentials(&settings, "app").await?;
+            let master = credentials(&settings, "master").await?;
+            let pending = prepare(&state.store, settings, token, master).await?;
+            if pending.plan.needs_review() {
+                return Err(tr!(
+                    "Требуется просмотр изменений в меню Nextcloud.",
+                    "Review changes in the Nextcloud menu."
+                )
+                .to_owned());
+            }
+            apply(&state, pending, BTreeMap::new()).await
+        }
+        .await;
+        state.store.record_sync(&result.unwrap_or_else(|e| e));
+    });
+}
+fn label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .selectable(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.)
+        .build()
+}
+fn describe(value: Option<&Item>) -> String {
+    let Some(v) = value else {
+        return tr!("Нет профиля", "Absent").into();
+    };
+    let p = &v.profile;
+    let mut line = format!(
+        "{} / {} · {}:{} · {}{}{}",
+        p.folder
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(tr!("Без папки", "Ungrouped")),
+        p.name,
+        p.host,
+        p.port,
+        p.domain,
+        if p.domain.is_empty() { "" } else { "\\" },
+        p.username
+    );
+    if !v.gateway_host.is_empty() {
+        line.push_str(&format!(
+            " · RD Gateway {}:{} {}",
+            v.gateway_host, v.gateway_port, v.gateway_username
+        ));
+    }
+    line.push_str(&tr_format!(
+        " · звук {} · {} · {} · {}",
+        " · sound {} · {} · {} · {}",
+        if v.audio_playback {
+            tr!("вкл", "on")
+        } else {
+            tr!("выкл", "off")
+        },
+        if v.keyboard_layout == 0x419 {
+            "RU"
+        } else {
+            "US"
+        },
+        match v.quality {
+            1 => tr!("Чёткость", "Sharpness"),
+            2 => "H.264 CPU",
+            3 => tr!("Без потерь", "Lossless"),
+            4 => "AVC444",
+            _ => tr!("Автографика", "Auto graphics"),
+        },
+        match v.resolution {
+            1 => "1280 × 720",
+            2 => "1600 × 900",
+            3 => "1920 × 1080",
+            _ => tr!("По размеру окна", "Fit window"),
+        }
+    ));
+    line
+}
+
+async fn review(parent: &adw::Dialog, pending: &Pending) -> Result<Option<BTreeMap<String, bool>>> {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let mut conflicts = Vec::new();
+    let changes = pending.plan.changes();
+    for change in &changes {
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let title = match change.direction {
+            Direction::Upload if change.local.is_none() => {
+                tr!("Удалить в облаке", "Delete in cloud")
+            }
+            Direction::Download if change.remote.is_none() => {
+                tr!("Удалить на этом ПК", "Delete on this PC")
+            }
+            Direction::Upload if change.remote.is_none() => {
+                tr!("Добавить в облако", "Add to cloud")
+            }
+            Direction::Download if change.local.is_none() => {
+                tr!("Добавить на этот ПК", "Add to this PC")
+            }
+            Direction::Upload => tr!("Обновить в облаке", "Update in cloud"),
+            Direction::Download => tr!("Обновить на этом ПК", "Update on this PC"),
+            Direction::Conflict => tr!("Конфликт", "Conflict"),
+        };
+        let heading = label(title);
+        heading.add_css_class("heading");
+        content.append(&heading);
+        if change.direction == Direction::Conflict {
+            if let Some(item) = change.previous {
+                content.append(&label(&tr_format!(
+                    "Было: {}",
+                    "Previous: {}",
+                    describe(Some(item))
+                )))
+            }
+        }
+        content.append(&label(&tr_format!(
+            "На ПК: {}",
+            "Local: {}",
+            describe(change.local)
+        )));
+        content.append(&label(&tr_format!(
+            "В облаке: {}",
+            "Cloud: {}",
+            describe(change.remote)
+        )));
+        if change.direction == Direction::Conflict {
+            let select = gtk::DropDown::from_strings(&[
+                tr!("Выберите версию…", "Choose a version…"),
+                if change.local.is_some() {
+                    tr!("Оставить локальную", "Keep local")
+                } else {
+                    tr!("Удалить везде", "Delete everywhere")
+                },
+                if change.remote.is_some() {
+                    tr!("Оставить облачную", "Keep cloud")
+                } else {
+                    tr!("Удалить везде", "Delete everywhere")
+                },
+            ]);
+            content.append(&select);
+            conflicts.push((change.uid.to_string(), select));
+        }
+    }
+    if changes.is_empty() {
+        content.append(&label(if pending.plan.initial() {
+            tr!("Создать связь с этим хранилищем.", "Link this storage.")
+        } else {
+            tr!("Изменений нет.", "No changes.")
+        }));
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(220)
+        .child(&content)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(tr!("Проверка изменений", "Review changes"))
+        .body(tr!(
+            "Проверьте адреса и логины. Пароли на этом ПК не меняются.",
+            "Check addresses and logins. Local passwords are unchanged."
+        ))
+        .extra_child(&scroll)
+        .build();
+    dialog.add_responses(&[
+        ("cancel", tr!("Отмена", "Cancel")),
+        ("apply", tr!("Применить", "Apply")),
+    ]);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_response_enabled("apply", conflicts.is_empty());
+    let conflicts = Rc::new(conflicts);
+    for (_, select) in conflicts.iter() {
+        let weak = Rc::downgrade(&conflicts);
+        let dlg = dialog.downgrade();
+        select.connect_selected_notify(move |_| {
+            if let (Some(c), Some(d)) = (weak.upgrade(), dlg.upgrade()) {
+                d.set_response_enabled("apply", c.iter().all(|(_, s)| s.selected() != 0))
+            }
+        });
+    }
+    if dialog.choose_future(parent).await != "apply" {
+        return Ok(None);
+    }
+    Ok(Some(
+        conflicts
+            .iter()
+            .map(|(uid, s)| (uid.clone(), s.selected() == 1))
+            .collect(),
+    ))
+}
+
+struct Form {
+    state: Rc<State>,
+    dialog: glib::WeakRef<adw::Dialog>,
+    root: glib::WeakRef<gtk::Box>,
+    directory: adw::EntryRow,
+    user: adw::EntryRow,
+    token: adw::PasswordEntryRow,
+    master: adw::PasswordEntryRow,
+    repeat: adw::PasswordEntryRow,
+    startup: gtk::CheckButton,
+    status: gtk::Label,
+    disable: glib::WeakRef<gtk::Button>,
+}
+
+impl Form {
+    async fn run(&self, parent: &adw::Dialog, disable: bool) -> Result<String> {
+        let state = &self.state;
+        let _lock = state.operation("sync-nextcloud").ok_or_else(busy)?;
+        let old = state.store.sync_config()?;
+        if disable {
+            if let Some(old) = old {
+                state.store.configure(&old.settings, false)?;
+                self.startup.set_active(false);
+                self.startup.set_visible(true);
+                if let Some(button) = self.disable.upgrade() {
+                    button.set_visible(false)
+                }
+                forget(&old.settings).await?;
+            }
+            return Ok(tr!("Автосинхронизация выключена.", "Automatic sync disabled.").into());
+        }
+        let settings = Settings::new(&self.directory.text(), &self.user.text())?;
+        let source = sync::source(&settings);
+        let same = old
+            .as_ref()
+            .filter(|s| s.on_start && sync::source(&s.settings) == source);
+        let mut token = Zeroizing::new(self.token.text().to_string());
+        let mut master = Zeroizing::new(self.master.text().to_string());
+        if let Some(current) = same {
+            if token.is_empty() {
+                token = credentials(&current.settings, "app").await?;
+            }
+            if master.is_empty() {
+                master = credentials(&current.settings, "master").await?;
+            }
+        }
+        if token.is_empty() {
+            if let Ok(Some(existing)) = Settings::load() {
+                if sync::source(&existing) == source {
+                    if let Some(saved) = secrets::lookup_webdav(&existing.uid).await? {
+                        token = saved;
+                    }
+                }
+            }
+        }
+        if !self.master.text().is_empty() && master.as_str() != self.repeat.text().as_str() {
+            return Err(tr!(
+                "Мастер-пароли не совпадают.",
+                "Master passwords do not match."
+            )
+            .into());
+        }
+        let on_start = self.startup.is_active();
+        let pending = prepare(
+            &state.store,
+            settings.clone(),
+            token.clone(),
+            master.clone(),
+        )
+        .await?;
+        let Some(choices) = review(parent, &pending).await? else {
+            return Ok(tr!("Синхронизация отменена.", "Sync canceled.").into());
+        };
+        let result = apply(state, pending, choices).await?;
+        if on_start
+            && same.is_some()
+            && self.token.text().is_empty()
+            && self.master.text().is_empty()
+        {
+            state.store.record_sync(&result);
+            self.repeat.set_text("");
+            return Ok(result);
+        }
+        if on_start {
+            // Rotate the local keyring identifiers only after a successful exchange.
+            let saved = async {
+                secrets::store_webdav(&key(&settings, "app"), &token).await?;
+                secrets::store_webdav(&key(&settings, "master"), &master).await?;
+                state.store.configure(&settings, on_start)
+            }
+            .await;
+            if let Err(e) = saved {
+                let _ = forget(&settings).await;
+                return Err(tr_format!(
+                    "{result} Не удалось сохранить настройки: {e}",
+                    "{result} Could not save sync settings: {e}"
+                ));
+            }
+        } else {
+            state.store.configure(&settings, false)?;
+        }
+        state.store.record_sync(&result);
+        self.token.set_text("");
+        self.master.set_text("");
+        self.repeat.set_text("");
+        if let Some(button) = self.disable.upgrade() {
+            button.set_visible(on_start);
+            self.startup.set_visible(!on_start);
+        }
+        if let Some(previous) = old.filter(|s| s.on_start) {
+            forget(&previous.settings).await?;
+        }
+        Ok(result)
+    }
+
+    fn launch(self: Rc<Self>, disable: bool) {
+        let (Some(dialog), Some(root)) = (self.dialog.upgrade(), self.root.upgrade()) else {
+            return;
+        };
+        root.set_sensitive(false);
+        dialog.set_can_close(false);
+        self.status.remove_css_class("error");
+        self.status
+            .set_text(tr!("Проверяем настройки…", "Checking settings…"));
+        glib::MainContext::default().spawn_local(async move {
+            match self.run(&dialog, disable).await {
+                Ok(message) => self.status.set_text(&message),
+                Err(message) => {
+                    self.status.set_text(&message);
+                    self.status.add_css_class("error");
+                }
+            }
+            root.set_sensitive(true);
+            dialog.set_can_close(true);
+        });
+    }
+}
+
+pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
+    let dialog = adw::Dialog::builder()
+        .title(tr!(
+            "Синхронизация Nextcloud / WebDAV",
+            "Nextcloud / WebDAV Sync"
+        ))
+        .content_width(590)
+        .content_height(680)
+        .build();
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&adw::HeaderBar::new());
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_margin_start(16);
+    body.set_margin_end(16);
+    body.set_margin_bottom(16);
+    body.set_margin_top(8);
+    let status = label("");
+    let sync_config = match state.store.sync_config() {
+        Ok(s) => s,
+        Err(e) => {
+            status.set_text(&e);
+            None
+        }
+    };
+    let initial = sync_config
+        .as_ref()
+        .map(|s| s.settings.clone())
+        .or_else(|| Settings::load().ok().flatten());
+    let group = adw::PreferencesGroup::builder()
+        .title(tr!("Все подключения и группы", "All connections and groups"))
+        .description(tr!(
+            "Укажите адрес отдельного каталога Nextcloud, например https://cloud.example/remote.php/dav/files/USER/RDP/. Пароли подключений не передаются.",
+            "Use a separate folder such as https://cloud.example/remote.php/dav/files/USER/RDP/. Connection passwords stay on this device."
+        ))
+        .build();
+    let directory = adw::EntryRow::builder()
+        .title(tr!("HTTPS URL каталога", "Folder HTTPS URL"))
+        .build();
+    let user = adw::EntryRow::builder()
+        .title(tr!("Пользователь WebDAV", "WebDAV user"))
+        .build();
+    let token = adw::PasswordEntryRow::builder()
+        .title(tr!("Пароль приложения WebDAV", "WebDAV app password"))
+        .build();
+    if let Some(s) = initial {
+        directory.set_text(&s.directory);
+        user.set_text(&s.username);
+    }
+    group.add(&directory);
+    group.add(&user);
+    group.add(&token);
+    body.append(&group);
+    let encryption = adw::PreferencesGroup::builder()
+        .title(tr!("Шифрование", "Encryption"))
+        .description(tr!(
+            "Отдельный мастер-пароль от 12 символов, одинаковый на всех ПК. Для сохранённых паролей оставьте поля пустыми.",
+            "Use a separate master password of at least 12 characters on all devices. Leave saved passwords blank."
+        ))
+        .build();
+    let master = adw::PasswordEntryRow::builder()
+        .title(tr!("Мастер-пароль", "Master password"))
+        .build();
+    let repeat = adw::PasswordEntryRow::builder()
+        .title(tr!("Повторите мастер-пароль", "Repeat master password"))
+        .build();
+    encryption.add(&master);
+    encryption.add(&repeat);
+    body.append(&encryption);
+    let startup =
+        gtk::CheckButton::with_label(tr!("Синхронизировать при запуске", "Sync at startup"));
+    let enabled = sync_config.as_ref().is_some_and(|s| s.on_start);
+    startup.set_active(enabled || sync_config.is_none());
+    startup.set_visible(!enabled);
+    let disable = gtk::Button::with_label(tr!(
+        "Отключить синхронизацию при запуске",
+        "Disable sync at startup"
+    ));
+    if let Some(s) = &sync_config {
+        if s.last > 0 {
+            let time = glib::DateTime::from_unix_local(s.last)
+                .and_then(|d| d.format("%x %X"))
+                .map(|d| d.to_string())
+                .unwrap_or_default();
+            status.set_text(&format!("{time} · {}", s.status));
+        }
+    }
+    disable.set_visible(enabled);
+    body.append(&startup);
+    body.append(&disable);
+    body.append(&label(tr!(
+        "Для запуска без ввода паролей оба пароля сохраняются в Secret Service. Конфликты, удаление на этом ПК и смена адреса требуют ручной проверки.",
+        "Startup sync saves both passwords in Secret Service. Conflicts, local deletions and destination changes require manual review."
+    )));
+    root.append(
+        &gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&body)
+            .build(),
+    );
+    let go = gtk::Button::with_label(tr!("Синхронизировать сейчас", "Sync now"));
+    go.add_css_class("suggested-action");
+    for widget in [status.upcast_ref::<gtk::Widget>(), go.upcast_ref()] {
+        widget.set_margin_start(16);
+        widget.set_margin_end(16);
+        widget.set_margin_bottom(10);
+        root.append(widget);
+    }
+    let form = Rc::new(Form {
+        state,
+        dialog: dialog.downgrade(),
+        root: root.downgrade(),
+        directory,
+        user,
+        token,
+        master,
+        repeat,
+        startup,
+        status,
+        disable: disable.downgrade(),
+    });
+    for (button, off) in [(go, false), (disable, true)] {
+        let form = form.clone();
+        button.connect_clicked(move |_| form.clone().launch(off));
+    }
+    dialog.set_child(Some(&root));
+    dialog.present(Some(parent));
+}
