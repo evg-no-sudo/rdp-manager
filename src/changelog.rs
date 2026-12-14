@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        ("1.0.0-rc.5",tr!("Тестовый выпуск для проверки обновления с RC4. Новых функций нет.", "Test release for verifying updates from RC4. No new features.")),
         ("1.0.0-rc.4",tr!("Удалить подключение теперь можно через меню ⋮ рядом с его названием. Перед удалением клиент покажет имя и адрес сервера.\n\nКнопка обновления показывает ход загрузки DEB и AppImage. Нажмите её, чтобы увидеть объём, скорость и оставшееся время или отменить загрузку. После установки можно перезапустить клиент.", "Delete a connection from its ⋮ menu in the sidebar. The confirmation shows the profile name and server address.\n\nThe update button shows DEB and AppImage download progress. Click it to see the size, speed and time remaining or cancel the download. Restart the client when installation finishes.")),
         ("1.0.0-rc.3",tr!("В настройках синхронизации Nextcloud и WebDAV можно выбрать папку на сервере или создать новую.", "Browse or create a server folder in Nextcloud and WebDAV sync settings.")),
         (
