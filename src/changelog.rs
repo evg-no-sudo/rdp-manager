@@ -28,7 +28,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
     );
     for (number, changes) in [
         (
-            tr!("В разработке", "In development"),
+            "1.0.0-rc.2",
             tr!(
                 "Тема, язык, обновления, захват клавиатуры и автопереподключение собраны в разделе «Настройки». В профиле параметры сгруппированы по разделам. Состояние сохранённого пароля видно сразу.\n\nДвусторонняя синхронизация подключений и групп через Nextcloud / WebDAV или SFTP / SSH работает при запуске и по кнопке. При конфликте можно сравнить версии и выбрать нужную. Пароли подключений остаются на устройстве.",
                 "Settings now groups appearance, language, updates, keyboard capture and automatic reconnection. Connection profiles have collapsible sections and show whether a password is saved.\n\nSync connections and groups both ways via Nextcloud / WebDAV or SFTP / SSH at startup or on demand. Compare conflicting versions and choose which to keep. Connection passwords stay on your device."
