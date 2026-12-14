@@ -351,7 +351,8 @@ fn edit_draft(
         .content_height(620)
         .build();
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    layout.append(&adw::HeaderBar::new());
+    let header = adw::HeaderBar::new();
+    layout.append(&header);
     let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
     form.set_margin_top(12);
     form.set_margin_bottom(12);
@@ -368,8 +369,53 @@ fn edit_draft(
         tr!("Сервер (DNS или IP)", "Server (DNS or IP)"),
         &profile.host,
     );
-    let port = entry(tr!("Порт", "Port"), &profile.port.to_string());
+    let port = gtk::Entry::builder()
+        .text(profile.port.to_string())
+        .width_chars(5)
+        .max_width_chars(5)
+        .input_purpose(gtk::InputPurpose::Digits)
+        .valign(gtk::Align::Center)
+        .tooltip_text(tr!("Порт RDP", "RDP port"))
+        .build();
+    let port_label = gtk::Label::new(Some(tr!("Порт", "Port")));
+    port_label.add_css_class("dim-label");
+    host.add_suffix(&port_label);
+    host.add_suffix(&port);
     let username = entry(tr!("Пользователь", "Username"), &profile.username);
+    let password = adw::PasswordEntryRow::builder()
+        .title(tr!("Пароль (только на этом ПК)", "Password (this PC only)"))
+        .build();
+    group.add(&password);
+    let clear_password =
+        gtk::CheckButton::with_label(tr!("Удалить сохранённый пароль", "Remove saved password"));
+    clear_password.set_visible(false);
+    if profile.id.is_some() {
+        let uid = profile.uid.clone();
+        let weak = password.downgrade();
+        let clear = clear_password.downgrade();
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let result = secrets::exists(&uid).await;
+            if let (Some(row), Some(clear)) = (weak.upgrade(), clear.upgrade()) {
+                match result {
+                    Ok(true) => {
+                        row.set_title(tr!(
+                            "Пароль сохранён · пусто — оставить",
+                            "Password saved · leave blank to keep"
+                        ));
+                        clear.set_visible(true);
+                    }
+                    Ok(false) => row.set_title(tr!("Пароль не сохранён", "No saved password")),
+                    Err(message) => {
+                        row.set_title(tr!(
+                            "Не удалось проверить пароль",
+                            "Could not check saved password"
+                        ));
+                        row.set_tooltip_text(Some(message));
+                    }
+                }
+            }
+        });
+    }
     let domain = entry(
         tr!("Домен (необязательно)", "Domain (optional)"),
         &profile.domain,
@@ -445,17 +491,21 @@ fn edit_draft(
     }
 
     form.append(&group);
-    let advanced = adw::ExpanderRow::builder()
-        .title(tr!("Дополнительные настройки", "Advanced Settings"))
-        .build();
+    let section = |title: &str| adw::ExpanderRow::builder().title(title).build();
+    let display = section(tr!("Экран и графика", "Display and graphics"));
+    let keyboard = section(tr!("Клавиатура", "Keyboard"));
+    let devices = section(tr!("Звук и устройства", "Audio and devices"));
+    let sharing = section(tr!("Общая папка", "Shared folder"));
+    let compatibility = section(tr!("Совместимость", "Compatibility"));
+    if options.legacy_rdp && clone_source.is_none() {
+        compatibility.set_expanded(true);
+    }
     let combo = |title: &str, items: &[&str], selected: u32| {
-        let row = adw::ComboRow::builder()
+        adw::ComboRow::builder()
             .title(title)
             .model(&gtk::StringList::new(items))
             .selected(selected)
-            .build();
-        advanced.add_row(&row);
-        row
+            .build()
     };
     let keyboard_layout = combo(
         tr!("Раскладка RDP", "RDP Keyboard Layout"),
@@ -495,6 +545,9 @@ fn edit_draft(
         ],
         options.resolution,
     );
+    display.add_row(&quality);
+    display.add_row(&resolution);
+    keyboard.add_row(&keyboard_layout);
     let shared_folder = adw::EntryRow::builder()
         .title(tr!(
             "Общая папка на этом ПК (необязательно)",
@@ -540,13 +593,13 @@ fn edit_draft(
             }
         });
     });
-    advanced.add_row(&shared_folder);
+    sharing.add_row(&shared_folder);
     let smartcards = adw::SwitchRow::builder()
         .title(tr!("Смарт-карты и токены", "Smart Cards and Tokens"))
         .subtitle(tr!("Перенаправление через PC/SC", "Redirect through PC/SC"))
         .active(options.smartcards)
         .build();
-    advanced.add_row(&smartcards);
+    devices.add_row(&smartcards);
     let printers = adw::SwitchRow::builder()
         .title(tr!("Принтеры", "Printers"))
         .subtitle(tr!(
@@ -555,7 +608,7 @@ fn edit_draft(
         ))
         .active(options.printers)
         .build();
-    advanced.add_row(&printers);
+    devices.add_row(&printers);
     let audio_playback = adw::SwitchRow::builder()
         .title(tr!("Звук", "Audio playback"))
         .subtitle(tr!(
@@ -564,7 +617,7 @@ fn edit_draft(
         ))
         .active(options.audio_playback)
         .build();
-    advanced.add_row(&audio_playback);
+    devices.add_row(&audio_playback);
     let microphone = adw::SwitchRow::builder()
         .title(tr!("Микрофон", "Microphone"))
         .subtitle(tr!(
@@ -573,13 +626,13 @@ fn edit_draft(
         ))
         .active(options.microphone)
         .build();
-    advanced.add_row(&microphone);
+    devices.add_row(&microphone);
     let legacy_rdp = adw::SwitchRow::builder()
         .title(tr!("Совместимость со старыми RDP-серверами", "Legacy RDP compatibility"))
         .subtitle(tr!("Без TLS, NLA и проверки личности сервера. Включайте только в доверенной сети для старых систем, например Windows Server 2003.", "Disables TLS, NLA and server identity verification. Use only on trusted networks for older systems such as Windows Server 2003."))
         .active(options.legacy_rdp && clone_source.is_none())
         .build();
-    advanced.add_row(&legacy_rdp);
+    compatibility.add_row(&legacy_rdp);
     let gateway_host = adw::EntryRow::builder()
         .title(tr!(
             "Шлюз RD Gateway (DNS или IP)",
@@ -596,7 +649,8 @@ fn edit_draft(
             "Шлюз удалённых рабочих столов",
             "Remote Desktop Gateway"
         ))
-        .expanded(!options.gateway_host.is_empty())
+        .subtitle(&options.gateway_host)
+        .use_markup(false)
         .build();
     gateway.add_row(&gateway_host);
     gateway.add_row(&gateway_port);
@@ -630,32 +684,24 @@ fn edit_draft(
     gateway.add_row(&gateway_same);
     gateway.add_row(&gateway_login);
     gateway.add_row(&gateway_password);
-    advanced.add_row(&gateway);
     let advanced_group = adw::PreferencesGroup::new();
-    advanced_group.add(&advanced);
+    for row in [
+        &display,
+        &keyboard,
+        &devices,
+        &sharing,
+        &gateway,
+        &compatibility,
+    ] {
+        advanced_group.add(row);
+    }
     form.append(&advanced_group);
-
-    let password = adw::PasswordEntryRow::builder()
-        .title(tr!(
-            "Новый пароль (только на этом ПК)",
-            "New password (this computer only)"
-        ))
-        .build();
-    let credentials = adw::PreferencesGroup::builder()
-        .description(tr!("Пустое поле оставляет сохранённый пароль без изменений. Пароли не входят в импорт и будущую синхронизацию.", "Leave blank to keep the saved password. Profile imports and sync exclude passwords."))
-        .build();
-    credentials.add(&password);
-    form.append(&credentials);
-    let clear_password = gtk::CheckButton::with_label(tr!(
-        "Удалить сохранённый пароль при сохранении",
-        "Remove the saved password on save"
-    ));
-    form.append(&clear_password);
-    let check_password = gtk::Button::with_label(tr!(
-        "Проверить наличие сохранённого пароля",
-        "Check for a saved password"
-    ));
-    form.append(&check_password);
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    actions.set_margin_top(8);
+    actions.set_margin_bottom(8);
+    actions.set_margin_start(8);
+    actions.set_margin_end(8);
+    actions.append(&clear_password);
     // Keep actions and status visible while the taller form can scroll.
     let footer = gtk::Box::new(gtk::Orientation::Vertical, 8);
     footer.set_margin_top(8);
@@ -666,49 +712,31 @@ fn edit_draft(
     error.set_wrap(true);
     error.set_visible(false);
     footer.append(&error);
-    let save = gtk::Button::with_label(tr!("Сохранить", "Save"));
-    save.add_css_class("suggested-action");
+    let save = gtk::Button::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("document-save-symbolic")
+                .label(tr!("Сохранить", "Save"))
+                .build(),
+        )
+        .build();
     footer.append(&save);
     let current_id = Rc::new(Cell::new(profile.id));
     let uid = profile.uid.clone();
-    let check_uid = uid.clone();
-    let check_state = state.clone();
-    let weak_dialog = dialog.downgrade();
-    let check_form = layout.downgrade();
-    let check_error = error.clone();
-    check_password.connect_clicked(move |_| {
-        let Some(dialog) = weak_dialog.upgrade() else {
-            return;
-        };
-        let Some(operation) = check_state.operation(&check_uid) else {
-            show_error(&check_error, tr!("В другом окне выполняется операция с этим профилем.", "This profile is being updated in another window."));
-            check_error.set_visible(true);
-            return;
-        };
-        dialog.set_can_close(false);
-        let Some(form) = check_form.upgrade() else { return; };
-        form.set_sensitive(false);
-        let error = check_error.clone();
-        let uid = check_uid.clone();
-        gtk::glib::MainContext::default().spawn_local(async move {
-            let result = secrets::exists(&uid).await;
-            drop(operation);
-            match result {
-                Ok(true) => show_status(&error, tr!("Пароль сохранён на этом ПК. Поле нового пароля остаётся пустым — это нормально.", "This computer has a saved password. The new password field stays blank."), "success"),
-                Ok(false) => show_status(&error, tr!("Сохранённого пароля на этом ПК нет.", "No saved password on this computer."), "dim-label"),
-                Err(message) => show_error(&error, message),
-            }
-            error.set_visible(true);
-            form.set_sensitive(true);
-            dialog.set_can_close(true);
-        });
-    });
     let weak_dialog = dialog.downgrade();
     let save_state = state.clone();
     let save_error = error.clone();
     let save_form = layout.downgrade();
     let save_id = current_id.clone();
     let clone_password = password.downgrade();
+    let clear_for_menu = clear_password.clone();
+    let weak_for_menu = password.downgrade();
+    let weak_clear = clear_password.downgrade();
+    password.connect_changed(move |row| {
+        if let Some(clear) = weak_clear.upgrade() {
+            clear.set_sensitive(row.text().is_empty());
+        }
+    });
     save.connect_clicked(move |_| {
         let Some(dialog) = weak_dialog.upgrade() else { return; };
         let Some(operation) = save_state.operation(&uid) else {
@@ -814,12 +842,42 @@ fn edit_draft(
     });
     if let Some(id) = profile.id {
         let delete = gtk::Button::with_label(tr!("Удалить профиль…", "Delete Profile…"));
-        delete.add_css_class("destructive-action");
-        footer.append(&delete);
+        delete.add_css_class("error");
+        delete.add_css_class("flat");
+        actions.append(&delete);
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&actions));
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .popover(&popover)
+            .tooltip_text(tr!("Действия с профилем", "Profile actions"))
+            .build();
+        header.pack_end(&more);
+        let weak_password = weak_for_menu;
+        clear_for_menu.connect_toggled(move |check| {
+            if let Some(password) = weak_password.upgrade() {
+                password.set_sensitive(!check.is_active());
+                password.set_title(if check.is_active() {
+                    tr!(
+                        "Пароль будет удалён при сохранении",
+                        "Save to remove password"
+                    )
+                } else {
+                    tr!(
+                        "Пароль сохранён · пусто — оставить",
+                        "Password saved · leave blank to keep"
+                    )
+                });
+            }
+        });
         let weak_dialog = dialog.downgrade();
         let weak_form = layout.downgrade();
         let delete_error = error.clone();
-        delete.connect_clicked(move |button| {
+        let weak_popover = popover.downgrade();
+        let weak_parent = dialog.downgrade();
+        delete.connect_clicked(move |_| {
+            let Some(parent)=weak_parent.upgrade() else {return};
+            if let Some(popover)=weak_popover.upgrade(){popover.popdown();}
             let confirm = adw::AlertDialog::builder()
                 .heading(tr!("Удалить профиль и локальный пароль?", "Delete the profile and its saved password?"))
                 .body(tr!("Сохранённые параметры и пароль этого подключения на этом ПК будут удалены. Это действие нельзя отменить.", "This removes the saved settings and password from this computer."))
@@ -866,7 +924,7 @@ fn edit_draft(
                     }
                 });
             });
-            confirm.present(Some(button));
+            confirm.present(Some(&parent));
         });
     }
     let scroll = gtk::ScrolledWindow::builder()

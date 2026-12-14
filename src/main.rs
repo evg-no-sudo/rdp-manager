@@ -9,6 +9,7 @@ mod rdp_input;
 mod rdp_ui;
 mod remmina;
 mod secrets;
+mod settings_ui;
 mod sftp;
 mod sftp_ui;
 mod store;

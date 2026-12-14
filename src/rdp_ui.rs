@@ -743,7 +743,8 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     };
     let initial_size = (config.width, config.height);
     let auto_resize = config.auto_resize;
-    let (control, events) = match rdp::start(config) {
+    let capture_default = state.capture_enabled().get();
+    let (control, events) = match rdp::start_session(config, state.reconnect_enabled().get()) {
         Ok(session) => session,
         Err(error) => {
             status.set_visible(false);
@@ -1078,7 +1079,7 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
                     cad.set_sensitive(true);
                     picture.grab_focus();
                     capture.set_sensitive(true);
-                    capture.set_active(true);
+                    capture.set_active(capture_default);
                     let sender = clipboard_sender.clone();
                     let expected = expected_on_connect.clone();
                     offer_clipboard(&session_clipboard, sender, expected);

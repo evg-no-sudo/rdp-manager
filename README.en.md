@@ -12,10 +12,10 @@ RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to 
 - **Sessions.** Tabs and separate windows, moving tabs back without reconnecting, and a compact fullscreen bar with tabs and a right-click connection list. Reopening a profile replaces its previous tab. The client attempts to reconnect in the same tab after a network interruption.
 - **Display and input.** Automatic resolution when supported by the server, graphics quality presets, and H.264 hardware decoding with a compatible GPU and driver. Keyboard capture can be toggled with the mouse. Right **Ctrl** releases capture and **Ctrl+Shift+F11** toggles fullscreen. [H.264 diagnostics](docs/H264.md)
 - **Gateway and security.** RD Gateway host and HTTPS port per profile. Use the desktop credentials or a separate gateway login and password. Passwords are stored in the local Secret Service. If a certificate changes, the client displays both fingerprints and lets you explicitly accept and remember the replacement.
-- **Legacy servers.** For Windows Server 2003, enable **Advanced Settings → Legacy RDP compatibility** in the connection profile. This disables TLS and NLA for that connection. Use only on trusted networks.
+- **Legacy servers.** For Windows Server 2003, enable **Compatibility → Legacy RDP compatibility** in the connection profile. This disables TLS and NLA for that connection. Use only on trusted networks.
 - **Clipboard and files.** Bidirectional text, files and folders, streaming transfers between RDP sessions, a transfer counter and optional shared-folder redirection. Receiving clipboard files on Linux requires FUSE.
 - **Audio and devices.** Independent playback and microphone switches per profile. Playback defaults to on and microphone forwarding to off. The server must allow audio recording redirection. Optional PC/SC smart card and token forwarding and local CUPS printer redirection.
-- **Nextcloud / WebDAV and SFTP / SSH sync (in development).** Sync connections and groups both ways at startup or on demand. Open Profile Sync, select a backend and enter an existing folder, login details and a separate master password. Choose Sync now to review changes. Resolve conflicts before applying.
+- **Nextcloud / WebDAV and SFTP / SSH sync (in development).** Sync connections and groups both ways at startup or on demand. Open **Connections → ⋮ → Sync**, select a backend and enter an existing folder, login details and a separate master password. Choose Sync now to review changes. Resolve conflicts before applying.
 - **Profile exchange.** Manual encrypted transfer of selected profiles and groups through a folder, WebDAV/Nextcloud or SFTP. SFTP supports SSH keys and passwords. Passwords remain local. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
 - **Interface and updates.** System, light and dark themes, Russian and English UI with system detection and manual selection. Includes What's New and About, automatic and manual update checks, and installation of verified DEB updates with system authorization and an option to restart.
 
@@ -57,7 +57,7 @@ rdp-manager
 
 If you use AppImage 0.1.0-61 or earlier, replace the file manually. Starting with 0.1.0-62, you can install future updates from the app.
 
-Starting with build 0.1.0-63, open **Connections → ⋮ → Update channel**. **Stable** (default) offers stable releases only. **Beta** also includes betas and release candidates. Both automatic and manual checks use this setting. Switching channels does not downgrade the installed version.
+In this development branch, open **Connections → ⋮ → Settings → Update channel**. In 1.0.0-rc.1 the channel is available directly in the ⋮ menu. **Stable** (default) offers stable releases only. **Beta** also includes betas and release candidates. Both automatic and manual checks use this setting. Switching channels does not downgrade the installed version.
 
 Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.1). Run from the download directory:
 

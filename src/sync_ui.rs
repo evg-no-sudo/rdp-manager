@@ -21,6 +21,22 @@ enum Settings {
 }
 
 impl Settings {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Dav(_) => "Nextcloud / WebDAV",
+            Self::Ssh(_) => "SFTP / SSH",
+        }
+    }
+    fn show_summary(&self, row: &adw::ActionRow) {
+        row.set_title(self.name());
+        let address = match self {
+            Self::Dav(d) => d.directory.clone(),
+            Self::Ssh(s) => format!("{}@{}:{} · {}", s.username, s.host, s.port, s.directory),
+        };
+        row.set_subtitle(&address);
+        row.set_tooltip_text(Some(&address));
+    }
+
     fn source(&self) -> String {
         match self {
             Self::Dav(d) => sync::source(d),
@@ -236,6 +252,13 @@ async fn apply(
     result.commit(&state.store)?;
     if count > 0 {
         profiles_ui::refresh(state);
+    }
+    if count == 0 {
+        return Ok(tr!(
+            "Синхронизация завершена. Изменений нет.",
+            "Sync complete. No changes."
+        )
+        .into());
     }
     Ok(tr_format!(
         "Синхронизация завершена. Изменений: {count}.",
@@ -459,9 +482,11 @@ struct Form {
     token: adw::PasswordEntryRow,
     master: adw::PasswordEntryRow,
     repeat: adw::PasswordEntryRow,
-    startup: gtk::CheckButton,
+    startup: adw::SwitchRow,
+    details: gtk::Box,
+    summary: adw::ActionRow,
+    edit: gtk::Button,
     status: gtk::Label,
-    disable: glib::WeakRef<gtk::Button>,
 }
 
 impl Form {
@@ -472,11 +497,6 @@ impl Form {
         if disable {
             if let Some(old) = old {
                 state.store.configure(&old.settings, false)?;
-                self.startup.set_active(false);
-                self.startup.set_visible(true);
-                if let Some(button) = self.disable.upgrade() {
-                    button.set_visible(false)
-                }
                 forget(&old.settings).await?;
             }
             return Ok(tr!("Автосинхронизация выключена.", "Automatic sync disabled.").into());
@@ -543,13 +563,23 @@ impl Form {
             master.clone(),
         )
         .await?;
-        let Some(choices) = review(parent, &pending).await? else {
-            return Ok(tr!("Синхронизация отменена.", "Sync canceled.").into());
+        let choices = if !self.details.is_visible()
+            && same.is_some()
+            && !pending.plan.initial()
+            && pending.plan.changes().is_empty()
+        {
+            BTreeMap::new()
+        } else {
+            let Some(choices) = review(parent, &pending).await? else {
+                return Ok(tr!("Синхронизация отменена.", "Sync canceled.").into());
+            };
+            choices
         };
         let result = apply(state, pending, choices).await?;
         if on_start && same.is_some() && empty_token && self.master.text().is_empty() {
             state.store.record_sync(&result);
             self.repeat.set_text("");
+            self.collapse(&settings);
             return Ok(result);
         }
         if on_start {
@@ -577,14 +607,30 @@ impl Form {
         self.token.set_text("");
         self.master.set_text("");
         self.repeat.set_text("");
-        if let Some(button) = self.disable.upgrade() {
-            button.set_visible(on_start);
-            self.startup.set_visible(!on_start);
-        }
+        self.collapse(&settings);
         if let Some(previous) = old.filter(|s| s.on_start) {
             forget(&previous.settings).await?;
         }
         Ok(result)
+    }
+
+    fn collapse(&self, settings: &Settings) {
+        settings.show_summary(&self.summary);
+        self.details.set_visible(false);
+        self.summary.set_visible(true);
+        self.edit.set_visible(true);
+        if let Some(dialog) = self.dialog.upgrade() {
+            dialog.set_content_height(320);
+        }
+    }
+
+    fn expand(&self) {
+        self.details.set_visible(true);
+        self.summary.set_visible(false);
+        self.edit.set_visible(false);
+        if let Some(dialog) = self.dialog.upgrade() {
+            dialog.set_content_height(680);
+        }
     }
 
     fn launch(self: Rc<Self>, disable: bool) {
@@ -604,13 +650,29 @@ impl Form {
                     self.status.add_css_class("error");
                 }
             }
+            if let Ok(Some(c)) = self.state.store.sync_config() {
+                if !self.details.is_visible() || disable {
+                    self.startup.set_active(c.on_start);
+                }
+            }
             root.set_sensitive(true);
             dialog.set_can_close(true);
         });
     }
 }
 
+pub fn summary(store: &Store) -> String {
+    match store.sync_config() {
+        Ok(Some(c)) => c.settings.name().into(),
+        Ok(None) => tr!("Не настроена", "Not configured").into(),
+        Err(e) => e,
+    }
+}
 pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
+    present(parent, state);
+}
+
+pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
         .title(tr!("Синхронизация подключений", "Profile Sync"))
         .content_width(590)
@@ -643,21 +705,40 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
             }
         }
     }
-    body.append(&backend);
-    body.append(&label(tr!(
-        "После подтверждения выбранное хранилище станет единственным источником синхронизации всех подключений и групп.",
-        "After confirmation, the selected storage becomes the only sync source for all connections and groups."
-    )));
-    let group = adw::PreferencesGroup::builder()
-        .title(tr!("Все подключения и группы", "All connections and groups"))
-        .description(tr!(
-            "Укажите адрес отдельного каталога Nextcloud, например https://cloud.example/remote.php/dav/files/USER/RDP/. Пароли подключений не передаются.",
-            "Use a separate folder such as https://cloud.example/remote.php/dav/files/USER/RDP/. Connection passwords stay on this device."
-        ))
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let summary = adw::ActionRow::builder()
+        .use_markup(false)
+        .subtitle_lines(2)
         .build();
+    summary.add_prefix(&gtk::Image::from_icon_name("folder-remote-symbolic"));
+    let overview = adw::PreferencesGroup::new();
+    if let Some(c) = &sync_config {
+        c.settings.show_summary(&summary);
+        dialog.set_content_height(320);
+    }
+    let configured = sync_config.is_some();
+    summary.set_visible(configured);
+    details.set_visible(!configured);
+    overview.add(&summary);
+    let startup = adw::SwitchRow::builder()
+        .title(tr!("При запуске программы", "Sync at startup"))
+        .build();
+    overview.add(&startup);
+    body.append(&overview);
+    let edit = gtk::Button::with_label(tr!("Настройки хранилища…", "Storage settings…"));
+    edit.set_visible(configured);
+    body.append(&edit);
+    body.append(&details);
+    details.append(&backend);
+    details.append(&label(tr!(
+        "Синхронизируются все группы и подключения. Пароли RDP остаются на этом ПК.",
+        "All groups and profiles sync. RDP passwords stay on this PC."
+    )));
+    let group = adw::PreferencesGroup::new();
     let directory = adw::EntryRow::builder()
         .title(tr!("HTTPS URL каталога", "Folder HTTPS URL"))
         .build();
+    directory.set_tooltip_text(Some("https://cloud.example/remote.php/dav/files/USER/RDP/"));
     let user = adw::EntryRow::builder()
         .title(tr!("Пользователь WebDAV", "WebDAV user"))
         .build();
@@ -671,10 +752,10 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     group.add(&directory);
     group.add(&user);
     group.add(&token);
-    body.append(&group);
+    details.append(&group);
     let ssh_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let ssh = sftp_ui::SshFields::new(parent, &ssh_box, ssh_config.as_ref(), false);
-    body.append(&ssh_box);
+    details.append(&ssh_box);
     let switch = move |dropdown: &gtk::DropDown| {
         group.set_visible(dropdown.selected() == 0);
         ssh_box.set_visible(dropdown.selected() == 1);
@@ -684,7 +765,7 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
     let encryption = adw::PreferencesGroup::builder()
         .title(tr!("Шифрование", "Encryption"))
         .description(tr!(
-            "Отдельный мастер-пароль от 12 символов, одинаковый на всех ПК. Для сохранённых паролей оставьте поля пустыми.",
+            "Один мастер-пароль для всех ПК, от 12 символов. Сохранённые пароли можно не вводить.",
             "Use a separate master password of at least 12 characters on all devices. Leave saved passwords blank."
         ))
         .build();
@@ -696,16 +777,9 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
         .build();
     encryption.add(&master);
     encryption.add(&repeat);
-    body.append(&encryption);
-    let startup =
-        gtk::CheckButton::with_label(tr!("Синхронизировать при запуске", "Sync at startup"));
+    details.append(&encryption);
     let enabled = sync_config.as_ref().is_some_and(|s| s.on_start);
     startup.set_active(enabled || sync_config.is_none());
-    startup.set_visible(!enabled);
-    let disable = gtk::Button::with_label(tr!(
-        "Отключить синхронизацию при запуске",
-        "Disable sync at startup"
-    ));
     if let Some(s) = &sync_config {
         if s.last > 0 {
             let time = glib::DateTime::from_unix_local(s.last)
@@ -715,12 +789,9 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
             status.set_text(&format!("{time} · {}", s.status));
         }
     }
-    disable.set_visible(enabled);
-    body.append(&startup);
-    body.append(&disable);
-    body.append(&label(tr!(
-        "Для запуска без ввода паролей секреты сохраняются в Secret Service. Конфликты, удаление на этом ПК и смена адреса требуют ручной проверки.",
-        "Startup sync saves credentials in Secret Service. Conflicts, local deletions and destination changes require manual review."
+    details.append(&label(tr!(
+        "Для запуска без ввода паролей используется Secret Service.",
+        "Startup sync saves credentials in Secret Service on this computer."
     )));
     root.append(
         &gtk::ScrolledWindow::builder()
@@ -729,8 +800,14 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
             .child(&body)
             .build(),
     );
-    let go = gtk::Button::with_label(tr!("Синхронизировать сейчас", "Sync now"));
-    go.add_css_class("suggested-action");
+    let go = gtk::Button::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("view-refresh-symbolic")
+                .label(tr!("Синхронизировать сейчас", "Sync now"))
+                .build(),
+        )
+        .build();
     for widget in [status.upcast_ref::<gtk::Widget>(), go.upcast_ref()] {
         widget.set_margin_start(16);
         widget.set_margin_end(16);
@@ -748,14 +825,49 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
         token,
         master,
         repeat,
-        startup,
+        startup: startup.clone(),
+        details,
+        summary,
+        edit: edit.clone(),
         status,
-        disable: disable.downgrade(),
     });
-    for (button, off) in [(go, false), (disable, true)] {
-        let form = form.clone();
-        button.connect_clicked(move |_| form.clone().launch(off));
-    }
+    let weak = Rc::downgrade(&form);
+    edit.connect_clicked(move |_| {
+        if let Some(form) = weak.upgrade() {
+            form.expand();
+        }
+    });
+    let weak = Rc::downgrade(&form);
+    startup.connect_active_notify(move |row| {
+        let Some(form) = weak.upgrade() else { return };
+        if !form.root.upgrade().is_some_and(|root| root.is_sensitive()) {
+            return;
+        }
+        let enabled = form
+            .state
+            .store
+            .sync_config()
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.on_start);
+        if !row.is_active() && enabled {
+            form.launch(true);
+        } else if row.is_active() && !enabled {
+            form.expand();
+        }
+    });
+    go.connect_clicked(move |_| {
+        if !form.details.is_visible() && !form.startup.is_active() {
+            form.expand();
+            form.status.set_text(tr!(
+                "Введите пароли для синхронизации.",
+                "Enter your sync passwords."
+            ));
+            return;
+        }
+        form.clone().launch(false);
+    });
     dialog.set_child(Some(&root));
     dialog.present(Some(parent));
+    dialog
 }

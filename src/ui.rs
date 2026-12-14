@@ -22,9 +22,27 @@ impl ProfileList {
     }
 }
 
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct Defaults {
+    updates: bool,
+    capture: bool,
+    reconnect: bool,
+}
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            updates: true,
+            capture: true,
+            reconnect: true,
+        }
+    }
+}
+
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 struct ViewPreferences {
+    defaults: Defaults,
     window_size: Option<(i32, i32)>,
     expanded_folders: HashSet<String>,
     fullscreen_folder: Option<String>,
@@ -35,6 +53,9 @@ fn view_preferences_path() -> std::path::PathBuf {
 }
 
 pub struct State {
+    updates: Cell<bool>,
+    capture: Cell<bool>,
+    reconnect: Cell<bool>,
     pub store: Store,
     pub(crate) lists: RefCell<Vec<ProfileList>>,
     pub(crate) expanded_folders: RefCell<HashSet<String>>,
@@ -52,6 +73,16 @@ pub struct State {
 }
 
 impl State {
+    pub fn updates_enabled(&self) -> &Cell<bool> {
+        &self.updates
+    }
+    pub fn capture_enabled(&self) -> &Cell<bool> {
+        &self.capture
+    }
+    pub fn reconnect_enabled(&self) -> &Cell<bool> {
+        &self.reconnect
+    }
+
     pub fn new(store: Store) -> Rc<Self> {
         let preferences: ViewPreferences = std::fs::read(view_preferences_path())
             .ok()
@@ -59,6 +90,9 @@ impl State {
             .unwrap_or_default();
         Rc::new(Self {
             store,
+            updates: Cell::new(preferences.defaults.updates),
+            capture: Cell::new(preferences.defaults.capture),
+            reconnect: Cell::new(preferences.defaults.reconnect),
             lists: RefCell::new(Vec::new()),
             expanded_folders: RefCell::new(preferences.expanded_folders),
             fullscreen_folder: RefCell::new(preferences.fullscreen_folder),
@@ -83,6 +117,11 @@ impl State {
             serde_json::to_writer(
                 &mut file,
                 &ViewPreferences {
+                    defaults: Defaults {
+                        updates: self.updates.get(),
+                        capture: self.capture.get(),
+                        reconnect: self.reconnect.get(),
+                    },
                     window_size: self.window_size.get(),
                     expanded_folders: self.expanded_folders.borrow().clone(),
                     fullscreen_folder: self.fullscreen_folder.borrow().clone(),
@@ -547,7 +586,7 @@ fn create_session_window(
     toggle.set_valign(gtk::Align::Center);
     header_row.append(&toggle);
     window.add_action(&detach);
-    if main_window {
+    if main_window && state.updates.get() {
         header_end.append(&crate::updates::check_on_startup());
     }
     let return_tab = origin.as_ref().map(|_| {
@@ -582,6 +621,31 @@ fn create_session_window(
         .build();
     sidebar_header.append(&title);
     let menu = gtk::gio::Menu::new();
+    let quick = gtk::gio::Menu::new();
+    quick.append(
+        Some(tr!("История подключений…", "Connection History…")),
+        Some("win.history"),
+    );
+    let sort_menu = gtk::gio::Menu::new();
+    sort_menu.append(
+        Some(tr!("Часто используемые", "Most Used")),
+        Some("win.sort-profiles::frequent"),
+    );
+    sort_menu.append(
+        Some(tr!("По алфавиту", "Alphabetical")),
+        Some("win.sort-profiles::alphabetical"),
+    );
+    quick.append_submenu(
+        Some(tr!("Сортировка подключений", "Sort Connections")),
+        &sort_menu,
+    );
+    menu.append_section(None, &quick);
+    let data = gtk::gio::Menu::new();
+    data.append(
+        Some(tr!("Синхронизация…", "Sync…")),
+        Some("win.profile-sync"),
+    );
+    let transfer = gtk::gio::Menu::new();
     let import_menu = gtk::gio::Menu::new();
     import_menu.append(
         Some(tr!("Найти подключения Remmina", "Find Remmina Profiles")),
@@ -595,91 +659,34 @@ fn create_session_window(
         Some(tr!("Выбрать файлы…", "Choose Files…")),
         Some("win.import-remmina"),
     );
-    menu.append_submenu(
+    transfer.append_submenu(
         Some(tr!("Импорт Remmina", "Import from Remmina")),
         &import_menu,
     );
-    let sync_menu = gtk::gio::Menu::new();
-    sync_menu.append(
-        Some(tr!(
-            "Nextcloud / WebDAV или SFTP / SSH…",
-            "Nextcloud / WebDAV or SFTP / SSH…"
-        )),
-        Some("win.profile-sync"),
-    );
-    sync_menu.append(
-        Some(tr!("Через папку…", "Folder…")),
+    let snapshots = gtk::gio::Menu::new();
+    snapshots.append(
+        Some(tr!("Папка…", "Folder…")),
         Some("win.transfer-profiles"),
     );
-    sync_menu.append(
-        Some(tr!("Наборы WebDAV вручную…", "Manual WebDAV bundles…")),
-        Some("win.webdav"),
+    snapshots.append(Some("Nextcloud / WebDAV…"), Some("win.webdav"));
+    snapshots.append(Some("SFTP / SSH…"), Some("win.sftp"));
+    transfer.append_section(
+        Some(tr!("Зашифрованные наборы", "Encrypted bundles")),
+        &snapshots,
     );
-    sync_menu.append(
-        Some(tr!("Наборы SFTP вручную…", "Manual SFTP bundles…")),
-        Some("win.sftp"),
+    data.append_submenu(
+        Some(tr!("Импорт и экспорт", "Import and export")),
+        &transfer,
     );
-    menu.append_submenu(
-        Some(tr!("Синхронизация подключений", "Profile Sync")),
-        &sync_menu,
-    );
-    menu.append(
-        Some(tr!("История подключений…", "Connection History…")),
-        Some("win.history"),
-    );
-    let sort_menu = gtk::gio::Menu::new();
-    sort_menu.append(
-        Some(tr!("Часто используемые", "Most Used")),
-        Some("win.sort-profiles::frequent"),
-    );
-    sort_menu.append(
-        Some(tr!("По алфавиту", "Alphabetical")),
-        Some("win.sort-profiles::alphabetical"),
-    );
-    menu.append_submenu(
-        Some(tr!("Сортировка подключений", "Sort Connections")),
-        &sort_menu,
-    );
-    let theme_menu = gtk::gio::Menu::new();
-    theme_menu.append(
-        Some(tr!("Системная", "System Default")),
-        Some("app.theme::system"),
-    );
-    theme_menu.append(Some(tr!("Светлая", "Light")), Some("app.theme::light"));
-    theme_menu.append(Some(tr!("Тёмная", "Dark")), Some("app.theme::dark"));
-    menu.append_submenu(Some(tr!("Тема оформления", "Appearance")), &theme_menu);
-    let channel = gtk::gio::Menu::new();
-    channel.append(
-        Some(tr!(
-            "Stable — стабильные версии",
-            "Stable — stable releases"
-        )),
-        Some("app.update-channel::stable"),
-    );
-    channel.append(
-        Some(tr!(
-            "Beta — включая бета-версии и RC",
-            "Beta — include betas and RCs"
-        )),
-        Some("app.update-channel::beta"),
-    );
-    menu.append_submenu(Some(tr!("Канал обновлений", "Update channel")), &channel);
-    let language = gtk::gio::Menu::new();
-    language.append(
-        Some(tr!("Системный", "System default")),
-        Some("app.language::system"),
-    );
-    language.append(Some("English"), Some("app.language::en"));
-    language.append(Some("Русский"), Some("app.language::ru"));
-    menu.append_submenu(
-        Some(tr!("Язык интерфейса", "Interface language")),
-        &language,
-    );
-    menu.append(
+    menu.append_section(None, &data);
+    let info = gtk::gio::Menu::new();
+    info.append(Some(tr!("Настройки…", "Settings…")), Some("win.settings"));
+    info.append(
         Some(tr!("Что нового…", "What's New…")),
         Some("win.changelog"),
     );
-    menu.append(Some(tr!("О программе…", "About…")), Some("win.about"));
+    info.append(Some(tr!("О программе…", "About…")), Some("win.about"));
+    menu.append_section(None, &info);
     let more = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text(tr!("Дополнительные действия", "More Actions"))
@@ -721,6 +728,7 @@ fn create_session_window(
             "import-remmina-directory",
             crate::import_ui::choose_directory,
         ),
+        ("settings", crate::settings_ui::show),
         ("profile-sync", crate::sync_ui::show),
         ("webdav", crate::webdav_ui::show),
         ("sftp", crate::sftp_ui::show),
@@ -1166,4 +1174,28 @@ fn create_session_window(
         });
     }
     (window, tabs)
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+    #[test]
+    fn old_view_preferences_keep_defaults_and_switches_roundtrip() {
+        let mut prefs: ViewPreferences =
+            serde_json::from_str(r#"{"window_size":[1100,720],"expanded_folders":["QA"]}"#)
+                .unwrap();
+        assert!(prefs.defaults.updates && prefs.defaults.capture && prefs.defaults.reconnect);
+        prefs.defaults.updates = false;
+        prefs.defaults.capture = false;
+        prefs.defaults.reconnect = false;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let restored: ViewPreferences = serde_json::from_str(&saved).unwrap();
+        assert!(
+            !restored.defaults.updates
+                && !restored.defaults.capture
+                && !restored.defaults.reconnect
+        );
+        assert!(restored.expanded_folders.contains("QA"));
+        assert_eq!(restored.window_size, Some((1100, 720)));
+    }
 }

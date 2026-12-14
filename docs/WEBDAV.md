@@ -8,7 +8,7 @@
 
 1. В Nextcloud создать отдельную папку, например `RdpManager`.
 2. В настройках безопасности Nextcloud создать пароль приложения.
-3. Открыть меню «⋮» → «WebDAV / Nextcloud…».
+3. Открыть меню «⋮» → «Импорт и экспорт» → «Nextcloud / WebDAV…».
 4. Указать HTTPS URL именно этого каталога, например:
    `https://cloud.example/remote.php/dav/files/USERNAME/RdpManager/`.
 5. Ввести пользователя WebDAV и пароль приложения. Нажать проверку подключения.

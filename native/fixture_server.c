@@ -136,7 +136,7 @@ int main(int argc,char** argv){
     FILE* ready=fopen(argv[5],"w");if(!ready)return 6;fputs("ready",ready);fclose(ready);
     const BOOL clipboard_test = getenv("RDP_MANAGER_TEST_CLIPBOARD") != NULL;
     const BOOL stress_test = getenv("RDP_MANAGER_TEST_STRESS") != NULL;
-    for(int attempt=0;stress_test || attempt<(clipboard_test?1:11);){
+    for(int attempt=0;stress_test || attempt<(clipboard_test?1:12);){
         const int scenario = stress_test ? 1 : attempt++;
 
         int fd=accept(listener,NULL,NULL);if(fd<0)break;
@@ -217,7 +217,7 @@ int main(int argc,char** argv){
                 fprintf(log,"FRAME_END\n");fflush(log);
                 if(!peer->context->update->SurfaceFrameMarker(peer->context,&end))break;
                 fixture.end_at=0;
-                if(scenario==9||scenario==10){shutdown(fd,SHUT_RDWR);break;}
+                if(scenario>=9){shutdown(fd,SHUT_RDWR);break;}
             }
         }
         if (clip) cliprdr_server_context_free(clip);

@@ -619,7 +619,15 @@ fn connection_error(code: u32, name: &str, gateway: bool) -> String {
     format!("{stage} — {name} (0x{code:08X})")
 }
 
-pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> {
+#[cfg(test)]
+fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> {
+    start_session(config, true)
+}
+
+pub fn start_session(
+    config: Config,
+    reconnect: bool,
+) -> Result<(Arc<Control>, Receiver<Event>), String> {
     let (tx, input) = mpsc::sync_channel(1024);
     let (events, rx) = mpsc::channel();
     let control = Arc::new(Control {
@@ -668,7 +676,7 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
                         attempt = 0;
                     }
                     if matches!(result, Ok(RPC_INITIATED_DISCONNECT | LOGOFF_BY_USER)) {
-                        retryable = server_went_offline(&config, &worker);
+                        retryable = reconnect && server_went_offline(&config, &worker);
                         if !retryable && matches!(result, Ok(LOGOFF_BY_USER)) {
                             break Ok(0);
                         }
@@ -684,7 +692,7 @@ pub fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> 
                     // for an interrupted session. Always stop after a trust prompt.
                     retryable = true;
                 }
-                if !retryable || worker.is_stopped() || attempt == delays.len() {
+                if !reconnect || !retryable || worker.is_stopped() || attempt == delays.len() {
                     break result;
                 }
                 let delay = delays[attempt];
@@ -1593,6 +1601,21 @@ mod tests {
                 ..
             }
         ));
+        // A new session with automatic recovery disabled must stop on the same drop.
+        let (_control, events) = start_session(config(), false).unwrap();
+        let mut connected = false;
+        loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Connected => connected = true,
+                Event::Ended { .. } => break,
+                Event::Reconnecting { .. } => {
+                    panic!("Reconnect started despite disabled preference")
+                }
+                Event::Certificate(..) => panic!("Unexpected certificate prompt"),
+                _ => {}
+            }
+        }
+        assert!(connected);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stalled_port = listener.local_addr().unwrap().port();
         let (accepted, wait) = mpsc::channel();
