@@ -53,6 +53,7 @@ fn view_preferences_path() -> std::path::PathBuf {
 }
 
 pub struct State {
+    update_panel: Rc<crate::updates::Panel>,
     updates: Cell<bool>,
     capture: Cell<bool>,
     reconnect: Cell<bool>,
@@ -90,6 +91,7 @@ impl State {
             .unwrap_or_default();
         Rc::new(Self {
             store,
+            update_panel: crate::updates::Panel::new(),
             updates: Cell::new(preferences.defaults.updates),
             capture: Cell::new(preferences.defaults.capture),
             reconnect: Cell::new(preferences.defaults.reconnect),
@@ -505,7 +507,7 @@ fn install_fullscreen_connections(
     window.add_controller(clicks);
 }
 
-fn show_about(parent: &adw::ApplicationWindow, _: Rc<State>) {
+fn show_about(parent: &adw::ApplicationWindow, state: Rc<State>) {
     use crate::updates::REPOSITORY;
     const CHECK_UPDATES: &str = "rdp-manager:check-updates";
     let dialog = adw::AboutDialog::builder()
@@ -525,9 +527,10 @@ fn show_about(parent: &adw::ApplicationWindow, _: Rc<State>) {
         tr!("Проверить обновления", "Check for Updates"),
         CHECK_UPDATES,
     );
-    dialog.connect_activate_link(|dialog, url| {
+    let panel = state.update_panel.clone();
+    dialog.connect_activate_link(move |dialog, url| {
         if url == CHECK_UPDATES {
-            crate::updates::check(dialog);
+            crate::updates::check(dialog, panel.clone());
             return true;
         }
         false
@@ -586,8 +589,11 @@ fn create_session_window(
     toggle.set_valign(gtk::Align::Center);
     header_row.append(&toggle);
     window.add_action(&detach);
-    if main_window && state.updates.get() {
-        header_end.append(&crate::updates::check_on_startup());
+    if main_window {
+        header_end.append(&state.update_panel.root);
+        if state.updates.get() {
+            crate::updates::check_on_startup(&state.update_panel);
+        }
     }
     let return_tab = origin.as_ref().map(|_| {
         let button = gtk::Button::from_icon_name("go-previous-symbolic");

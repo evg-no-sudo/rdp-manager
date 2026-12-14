@@ -1,9 +1,10 @@
 use sha2::{Digest, Sha256};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,21 +53,90 @@ fn deb_target(os_release: &str) -> Target {
 
 type InstallResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Phase {
+    #[default]
+    Preparing,
+    Signature,
+    Download {
+        bytes: u64,
+        total: Option<u64>,
+    },
+    Checksum,
+    Installing,
+    Cancelled,
+}
+
+#[derive(Default)]
+pub struct Progress(Mutex<Phase>);
+
+impl Progress {
+    pub fn phase(&self) -> Phase {
+        *self.0.lock().unwrap()
+    }
+
+    // Cancellation and the irreversible installation step share a single gate.
+    pub fn cancel(&self) -> bool {
+        let mut phase = self.0.lock().unwrap();
+        if *phase == Phase::Installing {
+            return false;
+        }
+        *phase = Phase::Cancelled;
+        true
+    }
+
+    fn set(&self, next: Phase) -> InstallResult<()> {
+        let mut phase = self.0.lock().unwrap();
+        if *phase == Phase::Cancelled {
+            return Err("Update cancelled".into());
+        }
+        *phase = next;
+        Ok(())
+    }
+}
+
+fn copy_asset(
+    mut reader: impl Read,
+    mut file: impl Write,
+    max: u64,
+    total: Option<u64>,
+    progress: Option<&Progress>,
+) -> InstallResult<()> {
+    if total.is_some_and(|size| size == 0 || size > max) {
+        return Err("Invalid release asset size".into());
+    }
+    let mut bytes = 0;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        if let Some(p) = progress {
+            p.set(Phase::Download { bytes, total })?;
+        }
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        if bytes > max || total.is_some_and(|size| bytes > size) {
+            return Err("Oversized release asset".into());
+        }
+        file.write_all(&buffer[..count])?;
+    }
+    if bytes == 0 || total.is_some_and(|size| size != bytes) {
+        return Err("Incomplete release asset".into());
+    }
+    Ok(())
+}
+
 fn download(
     client: &reqwest::blocking::Client,
     url: &str,
     path: &Path,
     max: u64,
+    progress: Option<&Progress>,
 ) -> InstallResult<()> {
     let response = client.get(url).send()?.error_for_status()?;
-    let size = io::copy(
-        &mut response.take(max + 1),
-        &mut std::fs::File::create(path)?,
-    )?;
-    if size == 0 || size > max {
-        return Err("Invalid release asset size".into());
-    }
-    Ok(())
+    let size = response.content_length();
+    copy_asset(response, std::fs::File::create(path)?, max, size, progress)
 }
 
 fn image_path() -> InstallResult<PathBuf> {
@@ -164,7 +234,7 @@ fn appimage_restart(image: &Path, appdir: &Path) -> InstallResult<Command> {
     Ok(command)
 }
 
-pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
+pub fn install(tag: &str, target: Target, progress: &Progress) -> InstallResult<bool> {
     let version = crate::updates::asset_version(tag).ok_or("Invalid release tag")?;
     let (filename, image) = match target {
         Target::Deb(platform) => (format!("rdp-manager_{version}_{platform}_amd64.deb"), None),
@@ -194,21 +264,42 @@ pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
         .user_agent("Linux-RDP-Manager")
         .timeout(Duration::from_secs(90))
         .build()?;
-    download(&client, &format!("{base}/SHA256SUMS"), &manifest, 16_384)?;
-    download(&client, &format!("{base}/SHA256SUMS.sig"), &signature, 1024)?;
+    download(
+        &client,
+        &format!("{base}/SHA256SUMS"),
+        &manifest,
+        16_384,
+        None,
+    )?;
+    progress.set(Phase::Preparing)?;
+    download(
+        &client,
+        &format!("{base}/SHA256SUMS.sig"),
+        &signature,
+        1024,
+        None,
+    )?;
+    progress.set(Phase::Signature)?;
     verify_manifest(&key, &manifest, &signature)?;
 
     let sums = std::fs::read_to_string(&manifest)?;
     let expected =
         manifest_digest(&sums, &filename).ok_or("Package missing from signed manifest")?;
+    progress.set(Phase::Download {
+        bytes: 0,
+        total: None,
+    })?;
     download(
         &client,
         &format!("{base}/{filename}"),
         &package,
         128 * 1024 * 1024,
+        Some(progress),
     )?;
+    progress.set(Phase::Checksum)?;
     verify_download(&package, expected)?;
     if let Some((path, original)) = image {
+        progress.set(Phase::Installing)?;
         replace_image(&path, &original, &package)?;
         return Ok(true);
     }
@@ -230,6 +321,7 @@ pub fn install(tag: &str, target: Target) -> InstallResult<bool> {
     {
         return Err("Unexpected DEB metadata".into());
     }
+    progress.set(Phase::Installing)?;
     let result = Command::new("/usr/bin/pkexec")
         .args(["/usr/bin/apt-get", "--yes", "--no-remove", "install"])
         .arg(&package)
@@ -279,6 +371,38 @@ fn manifest_digest<'a>(manifest: &'a str, filename: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn download_progress_checks_size_and_cancellation() {
+        let p = Progress::default();
+        for total in [Some(3), None] {
+            let mut out = Vec::new();
+            copy_asset(&b"abc"[..], &mut out, 3, total, Some(&p)).unwrap();
+            assert_eq!(out, b"abc");
+            assert_eq!(p.phase(), Phase::Download { bytes: 3, total });
+        }
+        for (limit, size) in [(2, None), (3, Some(2)), (4, Some(4)), (2, Some(3))] {
+            assert!(copy_asset(&b"abc"[..], io::sink(), limit, size, Some(&p)).is_err());
+        }
+        let mut out = Vec::new();
+        let data = vec![42; 130000];
+        struct Stop<'a>(&'a Progress, &'a mut Vec<u8>);
+        impl Write for Stop<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.cancel();
+                self.1.write(data)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(copy_asset(&data[..], Stop(&p, &mut out), 130000, None, Some(&p)).is_err());
+        assert!(out.len() < data.len());
+        assert!(p.set(Phase::Installing).is_err());
+        let installed = Progress::default();
+        installed.set(Phase::Installing).unwrap();
+        assert!(!installed.cancel());
+    }
+
     use super::*;
 
     #[test]

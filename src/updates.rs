@@ -1,6 +1,9 @@
+mod panel;
 use adw::prelude::*;
 use gtk::{gio, glib};
+pub use panel::Panel;
 use std::io::Read;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub const REPOSITORY: &str = "https://github.com/evg-no-sudo/rdp-manager";
@@ -165,7 +168,10 @@ fn open_release(tag: &str) {
     let _ = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>);
 }
 
-fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str) {
+fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str, panel: &Rc<Panel>) {
+    if panel.busy() {
+        return;
+    }
     use crate::update_install::{self, Target};
 
     let target = update_install::target();
@@ -192,114 +198,40 @@ fn offer_update(parent: &impl IsA<gtk::Widget>, tag: &str) {
     ]);
     dialog.set_default_response(Some("close"));
     dialog.set_close_response("close");
-    dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
-    let parent_ref = parent.as_ref().downgrade();
+    let panel = panel.clone();
+    let about = parent
+        .as_ref()
+        .downcast_ref::<adw::AboutDialog>()
+        .map(|a| a.downgrade());
     let tag = tag.to_owned();
     dialog.connect_response(None, move |_, response| match response {
         "release" => open_release(&tag),
         "install" => {
-            if let Some(parent) = parent_ref.upgrade() {
-                install_update(&parent, tag.clone(), target);
+            if let Some(about) = about.as_ref().and_then(|a| a.upgrade()) {
+                about.close();
             }
+            panel.start(tag.clone(), target);
         }
         _ => {}
     });
     dialog.present(Some(parent));
 }
 
-fn install_update(parent: &gtk::Widget, tag: String, target: crate::update_install::Target) {
-    let progress = adw::AlertDialog::builder()
-        .heading(tr!("Установка обновления", "Installing Update"))
-        .body(if target == crate::update_install::Target::AppImage {
-            tr!("Скачиваем и проверяем AppImage…", "Downloading and verifying the AppImage…")
-        } else {
-            tr!(
-            "Скачиваем и проверяем пакет. Когда появится системный запрос, подтвердите установку.",
-            "Downloading and verifying the package. Confirm installation when the system prompts you."
-            )
-        })
-        .can_close(false)
-        .build();
-    progress.present(Some(parent));
-    let parent = parent.downgrade();
-    glib::MainContext::default().spawn_local(async move {
-        let install_tag = tag.clone();
-        let result = gio::spawn_blocking(move || {
-            crate::update_install::install(&install_tag, target)
-                .map_err(|error| error.to_string())
-        })
-        .await;
-        progress.force_close();
-        let Some(parent) = parent.upgrade() else {
-            return;
-        };
-        let installed = matches!(&result, Ok(Ok(true)));
-        let text = match result {
-            Ok(Ok(true)) => tr!(
-                "Обновление установлено. При перезапуске открытые RDP-подключения закроются.",
-                "The update is installed. Restarting will close open RDP connections."
-            ),
-            Ok(Ok(false)) => tr!("Установка отменена.", "Installation was canceled."),
-            Ok(Err(error)) => {
-                eprintln!("[rdp-update] {error}");
-                tr!(
-                    "Не удалось проверить или установить пакет. Его можно скачать со страницы релиза.",
-                    "Could not verify or install the package. You can download it from the release page."
-                )
-            }
-            Err(_) => tr!("Установка прервана.", "Installation was interrupted."),
-        };
-        let result_dialog = adw::AlertDialog::builder()
-            .heading(tr!("Обновление", "Update"))
-            .body(text)
-            .build();
-        result_dialog.add_responses(&[
-            ("close", tr!("Закрыть", "Close")),
-            ("release", tr!("Открыть релиз", "Open Release")),
-        ]);
-        result_dialog.set_close_response("close");
-        result_dialog.connect_response(Some("release"), move |_, _| open_release(&tag));
-        if installed {
-            result_dialog.add_response("restart", tr!("Перезапустить", "Restart"));
-            result_dialog.set_response_appearance("restart", adw::ResponseAppearance::Suggested);
-            result_dialog.connect_response(Some("restart"), |_, _| {
-                if let Some(app) = gio::Application::default() {
-                    app.activate_action("restart-after-update", None);
-                }
-            });
-        }
-        result_dialog.present(Some(&parent));
-    });
-}
-
-pub fn check_on_startup() -> gtk::Button {
-    let button = gtk::Button::with_label(tr!("↑ Обновление", "↑ Update"));
-    button.set_visible(false);
-    button.set_tooltip_text(Some(tr!("Доступно обновление", "Update available")));
-    let tag = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-    let current = tag.clone();
-    button.connect_clicked(move |button| {
-        if let Some(tag) = current.borrow().as_ref() {
-            offer_update(button, tag);
-        }
-    });
-    let weak_button = button.downgrade();
+pub fn check_on_startup(panel: &Rc<Panel>) {
+    let weak = Rc::downgrade(panel);
+    let button = &panel.root;
     let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let refresh = move || {
-        let Some(button) = weak_button.upgrade() else {
-            return;
-        };
-        button.set_visible(false);
-        tag.take();
+        let Some(panel) = weak.upgrade() else { return };
+        panel.available(None);
         let id = generation.get() + 1;
         generation.set(id);
-        let (generation, tag, weak) = (generation.clone(), tag.clone(), weak_button.clone());
+        let (generation, weak) = (generation.clone(), weak.clone());
         let channel = Channel::current();
         glib::MainContext::default().spawn_local(async move {
-            if let (Ok(Some(new)), Some(button)) = (request_update(channel).await, weak.upgrade()) {
+            if let (Ok(Some(new)), Some(panel)) = (request_update(channel).await, weak.upgrade()) {
                 if id == generation.get() && channel == Channel::current() {
-                    tag.replace(Some(new));
-                    button.set_visible(true);
+                    panel.available(Some(new));
                 }
             }
         });
@@ -317,10 +249,14 @@ pub fn check_on_startup() -> gtk::Button {
             }
         });
     }
-    button
 }
 
-pub fn check(parent: &adw::AboutDialog) {
+pub fn check(parent: &adw::AboutDialog, panel: Rc<Panel>) {
+    if panel.busy() {
+        parent.close();
+        return;
+    }
+
     let dialog = adw::AlertDialog::builder()
         .heading(tr!("Проверка обновлений", "Check for Updates"))
         .body(tr!(
@@ -347,7 +283,7 @@ pub fn check(parent: &adw::AboutDialog) {
                 if dialog.is_visible() {
                     dialog.close();
                     if let Some(parent) = about.upgrade() {
-                        offer_update(&parent, &tag);
+                        offer_update(&parent, &tag,&panel);
                     }
                 }
             }

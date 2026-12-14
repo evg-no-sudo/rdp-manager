@@ -117,7 +117,11 @@ fn main() -> gtk::glib::ExitCode {
         i18n::install_action(app);
         if let Some(display) = gtk::gdk::Display::default() {
             let css = gtk::CssProvider::new();
-            css.load_from_string("button.fullscreen-server { min-height: 0; padding: 3px 8px; }");
+            css.load_from_string("button.fullscreen-server { min-height: 0; padding: 3px 8px; }
+                progressbar.update-line trough, progressbar.update-line progress { min-height: 3px; min-width: 0; }
+                progressbar.update-bar trough, progressbar.update-bar progress { min-height: 7px; border-radius: 4px; }
+                progressbar.update-bar trough { background-color: alpha(currentColor, 0.16); }
+                progressbar.update-line progress, progressbar.update-bar progress { background-color: #26a269; background-image: none; }");
             gtk::style_context_add_provider_for_display(
                 &display,
                 &css,
