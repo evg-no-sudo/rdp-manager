@@ -111,10 +111,32 @@ impl Document {
     }
 }
 
+// Local-only metadata: cloud UID -> original local UID. Never put this in the
+// encrypted document. An older client must fail closed on a linked baseline.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Links {
+    aliases: BTreeMap<String, String>,
+    held: BTreeSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Baseline {
+    Plain(Document),
+    Linked { document: Document, links: Links },
+}
+
+fn identity(item: &Item) -> Result<Vec<u8>> {
+    let mut portable = item.clone();
+    portable.profile.uid.clear();
+    serde_json::to_vec(&portable).map_err(db_error)
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Local {
     source: String,
     base: Option<Document>,
+    links: Links,
     records: Records,
 }
 pub fn db_error(_: impl std::fmt::Display) -> String {
@@ -136,10 +158,15 @@ impl Store {
             )
             .optional()
             .map_err(db_error)?;
-        let base = base
-            .map(|s| serde_json::from_str::<Document>(&s))
+        let (base, links) = match base
+            .map(|s| serde_json::from_str::<Baseline>(&s))
             .transpose()
-            .map_err(db_error)?;
+            .map_err(db_error)?
+        {
+            Some(Baseline::Plain(doc)) => (Some(doc), Links::default()),
+            Some(Baseline::Linked { document, links }) => (Some(document), links),
+            None => (None, Links::default()),
+        };
         let folders = self.profile_folders().map_err(db_error)?;
         let mut records = Records::new();
         for p in self.profiles().map_err(db_error)? {
@@ -163,11 +190,17 @@ impl Store {
         Ok(Local {
             source: source.into(),
             base,
+            links,
             records,
         })
     }
 
+    #[cfg(test)]
     fn apply_sync(&self, local: &Local, doc: &Document) -> Result<()> {
+        self.commit_sync(local, doc, &local.links)
+    }
+
+    fn commit_sync(&self, local: &Local, doc: &Document, links: &Links) -> Result<()> {
         let tx = self.0.unchecked_transaction().map_err(db_error)?;
         if self.sync_local(&local.source)? != *local {
             return Err(stale());
@@ -178,7 +211,15 @@ impl Store {
             .into_iter()
             .map(|p| (p.uid, p.id))
             .collect();
-        for (uid, value) in &doc.records {
+        for (cloud, value) in &doc.records {
+            if links.held.contains(cloud) {
+                continue;
+            }
+            let uid = links.aliases.get(cloud).unwrap_or(cloud);
+            let mut value = value.clone();
+            if let Some(item) = &mut value {
+                item.profile.uid.clone_from(uid);
+            }
             if local.records.get(uid).and_then(Option::as_ref) == value.as_ref() {
                 continue;
             }
@@ -193,8 +234,17 @@ impl Store {
                     .map_err(db_error)?;
             }
         }
+        let stored = if links == &Links::default() {
+            serde_json::to_string(doc)
+        } else {
+            serde_json::to_string(&Baseline::Linked {
+                document: doc.clone(),
+                links: links.clone(),
+            })
+        }
+        .map_err(db_error)?;
         tx.execute("INSERT INTO sync_baselines(source,document) VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET document=excluded.document",
-            params![local.source,serde_json::to_string(doc).map_err(db_error)?]).map_err(db_error)?;
+            params![local.source,stored]).map_err(db_error)?;
         tx.commit().map_err(db_error)
     }
 }
@@ -215,6 +265,9 @@ pub struct Change<'a> {
 
 pub struct Plan {
     local: Local,
+    mapped: Records,
+    links: Links,
+    existing_duplicates: usize,
     remote: Document,
     tag: Option<String>,
 }
@@ -233,7 +286,77 @@ impl Plan {
                 return Err(tr!("Файл синхронизации заменён или восстановлен из старой версии. Изменения не применены.","Sync file replaced or rolled back. No changes applied.").into());
             }
         }
-        Ok(Self { local, remote, tag })
+        // Preserve the unmodified snapshot for the optimistic SQLite check.
+        let mut mapped = local.records.clone();
+        let mut links = local.links.clone();
+        for (cloud, uid) in &links.aliases {
+            if remote.records.contains_key(uid) || mapped.contains_key(cloud) {
+                return Err(tr!(
+                    "Конфликт идентификаторов связанных профилей. Синхронизация остановлена.",
+                    "Linked profile ID collision. Sync stopped."
+                )
+                .into());
+            }
+            if let Some(Some(mut item)) = mapped.remove(uid) {
+                item.profile.uid.clone_from(cloud);
+                mapped.insert(cloud.clone(), Some(item));
+            }
+        }
+        let previous = |uid: &str| local.base.as_ref().and_then(|b| b.records.get(uid));
+        // A held duplicate may become a distinct profile if edited elsewhere.
+        links
+            .held
+            .retain(|uid| !mapped.contains_key(uid) && previous(uid) == remote.records.get(uid));
+        let mut active = BTreeSet::new();
+        let mut unmatched = BTreeMap::new();
+        let mut existing_duplicates = 0;
+        for (uid, item) in &mapped {
+            let Some(item) = item else { continue };
+            let key = identity(item)?;
+            if !active.insert(key.clone()) {
+                existing_duplicates += 1;
+            }
+            if !remote.records.contains_key(uid) && previous(uid).is_none() {
+                unmatched
+                    .entry(key)
+                    .or_insert_with(Vec::new)
+                    .push(uid.clone());
+            }
+        }
+        for (uid, remote_item) in &remote.records {
+            let Some(item) = remote_item else { continue };
+            if mapped.contains_key(uid) || links.held.contains(uid) || previous(uid).is_some() {
+                continue;
+            }
+            let key = identity(item)?;
+            if let Some(ids) = unmatched.get_mut(&key).filter(|ids| ids.len() == 1) {
+                let local_id = ids.pop().unwrap();
+                mapped.remove(&local_id);
+                mapped.insert(uid.clone(), Some(item.clone()));
+                links.aliases.insert(uid.clone(), local_id);
+            } else if !active.insert(key) {
+                // Do not turn a skipped cloud copy into an outbound deletion.
+                links.held.insert(uid.clone());
+            }
+        }
+        Ok(Self {
+            local,
+            remote,
+            tag,
+            mapped,
+            links,
+            existing_duplicates,
+        })
+    }
+
+    pub fn linked(&self) -> usize {
+        self.links.aliases.len() - self.local.links.aliases.len()
+    }
+    pub fn skipped(&self) -> usize {
+        self.links.held.difference(&self.local.links.held).count()
+    }
+    pub fn existing_duplicates(&self) -> usize {
+        self.existing_duplicates
     }
 
     pub fn initial(&self) -> bool {
@@ -242,28 +365,32 @@ impl Plan {
     pub fn changes(&self) -> Vec<Change<'_>> {
         let mut changes = Vec::new();
         let keys: BTreeSet<_> = self
-            .local
-            .records
+            .mapped
             .keys()
             .chain(self.remote.records.keys())
             .collect();
         for uid in keys {
+            if self.links.held.contains(uid) {
+                continue;
+            }
             let base = self.local.base.as_ref().and_then(|b| b.records.get(uid));
             let previous = base.and_then(Option::as_ref);
-            let local = self.local.records.get(uid).and_then(Option::as_ref);
+            let local = self.mapped.get(uid).and_then(Option::as_ref);
             let remote = self.remote.records.get(uid).and_then(Option::as_ref);
             if local == remote {
                 continue;
             }
-            let direction = if local == previous {
-                Direction::Download
-            } else if remote == previous
-                && (previous.is_some() || !self.remote.records.contains_key(uid))
-            {
-                Direction::Upload
-            } else {
-                Direction::Conflict
-            };
+            // Skipped entries never existed locally. Their absence is not a deletion.
+            let direction =
+                if local == previous || (local.is_none() && self.local.links.held.contains(uid)) {
+                    Direction::Download
+                } else if remote == previous
+                    && (previous.is_some() || !self.remote.records.contains_key(uid))
+                {
+                    Direction::Upload
+                } else {
+                    Direction::Conflict
+                };
             changes.push(Change {
                 uid,
                 local,
@@ -277,6 +404,7 @@ impl Plan {
 
     pub fn needs_review(&self) -> bool {
         self.initial()
+            || self.links != self.local.links
             || self.changes().iter().any(|c| match c.direction {
                 Direction::Conflict => true,
                 Direction::Download => match (c.local, c.remote) {
@@ -340,10 +468,10 @@ pub struct Pending {
     transport: Transport,
     master: Zeroizing<String>,
 }
-pub struct Published(Local, Document);
+pub struct Published(Local, Document, Links);
 impl Published {
     pub fn commit(self, store: &Store) -> Result<()> {
-        store.apply_sync(&self.0, &self.1)
+        store.commit_sync(&self.0, &self.1, &self.2)
     }
 }
 impl Pending {
@@ -403,7 +531,7 @@ impl Pending {
         } else if self.transport.read_sync()?.map(|(tag, _)| tag) != self.plan.tag {
             return Err(stale());
         }
-        Ok(Published(self.plan.local, doc))
+        Ok(Published(self.plan.local, doc, self.plan.links))
     }
 }
 
@@ -433,6 +561,159 @@ mod tests {
         };
         p.id = Some(s.save_with_folder(&p, &opts, Some("Ops")).unwrap());
         p
+    }
+
+    fn snapshot(db: &Store) -> Document {
+        Document {
+            version: 1,
+            id: gtk::glib::uuid_string_random().into(),
+            revision: 1,
+            records: db.sync_local("qa").unwrap().records,
+        }
+    }
+    fn plan(db: &Store, doc: &Document) -> Plan {
+        Plan::merge(
+            db.sync_local("qa").unwrap(),
+            doc.clone(),
+            Some("tag".into()),
+        )
+        .unwrap()
+    }
+    fn commit(db: &Store, p: Plan) -> Document {
+        let doc = p.resolve(&BTreeMap::new()).unwrap();
+        db.commit_sync(&p.local, &doc, &p.links).unwrap();
+        doc
+    }
+
+    #[test]
+    fn exact_matches_keep_local_credentials_and_follow_future_edits() {
+        let a = store();
+        let b = store();
+        let local = add(&a, "Server");
+        let remote = add(&b, "Server");
+        let mut doc = snapshot(&b);
+        let first = plan(&a, &doc);
+        assert!(first.needs_review());
+        assert_eq!(first.linked(), 1);
+        assert!(first.changes().is_empty());
+        assert_eq!(commit(&a, first), doc);
+        assert!(!plan(&a, &doc).needs_review());
+        assert_eq!(a.profiles().unwrap(), vec![local.clone()]);
+        doc.revision += 1;
+        doc.records
+            .get_mut(&remote.uid)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .profile
+            .name = "Edited".into();
+        assert_eq!(commit(&a, plan(&a, &doc)), doc);
+        let mut edited = a.profiles().unwrap().remove(0);
+        assert_eq!(edited.uid, local.uid);
+        assert_eq!(edited.name, "Edited");
+        assert!(a.session_options(&local.uid).unwrap().microphone);
+        edited.name = "Local rename".into();
+        a.save(&edited).unwrap();
+        let next = commit(&a, plan(&a, &doc));
+        assert_eq!(next.records.len(), 1);
+        assert_eq!(
+            next.records[&remote.uid].as_ref().unwrap().profile.name,
+            "Local rename"
+        );
+        a.delete(&local.uid).unwrap();
+        let deleted = commit(&a, plan(&a, &next));
+        assert_eq!(deleted.records[&remote.uid], None);
+    }
+
+    #[test]
+    fn eighty_cloud_records_with_36_pairs_converge_without_writes() {
+        let cloud = store();
+        let db = store();
+        for index in 0..44 {
+            let name = format!("Server {index}");
+            add(&cloud, &name);
+            if index < 36 {
+                add(&cloud, &name);
+                add(&db, &name);
+            }
+        }
+        let doc = snapshot(&cloud);
+        let first = plan(&db, &doc);
+        assert_eq!(first.linked(), 36);
+        assert_eq!(first.skipped(), 36);
+        assert_eq!(first.changes().len(), 8);
+        assert_eq!(commit(&db, first), doc);
+        assert_eq!(db.profiles().unwrap().len(), 44);
+        assert_eq!(cloud.profiles().unwrap().len(), 80);
+        let next = plan(&db, &doc);
+        assert!(next.changes().is_empty());
+        assert!(!next.needs_review());
+        assert_eq!(commit(&db, next), doc);
+        let empty = store();
+        assert_eq!(commit(&empty, plan(&empty, &doc)), doc);
+        assert_eq!(empty.profiles().unwrap().len(), 44);
+    }
+
+    #[test]
+    fn duplicate_cloud_copies_are_not_imported_or_deleted() {
+        let a = store();
+        let b = store();
+        add(&b, "Same");
+        add(&b, "Same");
+        let mut doc = snapshot(&b);
+        let first = plan(&a, &doc);
+        assert_eq!(first.skipped(), 1);
+        let skipped = first.links.held.iter().next().unwrap().clone();
+        assert_eq!(commit(&a, first), doc);
+        assert_eq!(a.profiles().unwrap().len(), 1);
+        assert_eq!(commit(&a, plan(&a, &doc)), doc);
+        doc.revision += 1;
+        doc.records
+            .get_mut(&skipped)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .profile
+            .username = "other".into();
+        let changed = plan(&a, &doc);
+        assert!(changed.needs_review());
+        assert_eq!(commit(&a, changed), doc);
+        assert_eq!(a.profiles().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn existing_duplicates_are_preserved_and_settings_must_match() {
+        let a = store();
+        let b = store();
+        add(&a, "Same");
+        let other = add(&b, "Same");
+        let mut doc = snapshot(&b);
+        doc.records
+            .get_mut(&other.uid)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .profile
+            .folder = Some("Other".into());
+        let p = plan(&a, &doc);
+        assert_eq!(p.linked(), 0);
+        let merged = commit(&a, p);
+        assert_eq!(merged.records.len(), 2);
+        let mut exact = merged.clone();
+        exact.revision += 1;
+        exact
+            .records
+            .get_mut(&other.uid)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .profile
+            .folder = Some("Ops".into());
+        commit(&a, plan(&a, &exact));
+        let next = plan(&a, &exact);
+        assert_eq!(next.existing_duplicates(), 1);
+        assert_eq!(commit(&a, next), exact);
+        assert_eq!(a.profiles().unwrap().len(), 2);
     }
 
     #[test]

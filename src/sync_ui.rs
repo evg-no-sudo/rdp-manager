@@ -363,6 +363,18 @@ fn describe(value: Option<&Item>) -> String {
 async fn review(parent: &adw::Dialog, pending: &Pending) -> Result<Option<BTreeMap<String, bool>>> {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let mut conflicts = Vec::new();
+    let linked = pending.plan.linked();
+    let skipped = pending.plan.skipped();
+    let duplicates = pending.plan.existing_duplicates();
+    if linked > 0 {
+        content.append(&label(&tr_format!("Совпадений с разными UUID: {linked}. Свяжем их без копирования. Локальные пароли и история сохранятся.", "Matching profiles with different IDs: {linked}. They will be linked without copying. Local passwords and history will be preserved.")));
+    }
+    if skipped > 0 {
+        content.append(&label(&tr_format!("Лишних копий в облаке: {skipped}. Они останутся в облаке, но не будут добавлены на этот ПК.", "Extra copies in the cloud: {skipped}. They will stay in the cloud without being added to this PC.")));
+    }
+    if duplicates > 0 {
+        content.append(&label(&tr_format!("Повторяющихся профилей на этом ПК: {duplicates}. Автоматически они не удаляются.", "Duplicate profiles already on this PC: {duplicates}. They will not be removed automatically.")));
+    }
     let changes = pending.plan.changes();
     for change in &changes {
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -423,7 +435,7 @@ async fn review(parent: &adw::Dialog, pending: &Pending) -> Result<Option<BTreeM
             conflicts.push((change.uid.to_string(), select));
         }
     }
-    if changes.is_empty() {
+    if changes.is_empty() && linked == 0 && skipped == 0 {
         content.append(&label(if pending.plan.initial() {
             tr!("Создать связь с этим хранилищем.", "Link this storage.")
         } else {
@@ -836,7 +848,8 @@ impl Form {
         .await?;
         let choices = if !self.details.is_visible()
             && same.is_some()
-            && !pending.plan.initial()
+            && !pending.plan.needs_review()
+            && pending.plan.existing_duplicates() == 0
             && pending.plan.changes().is_empty()
         {
             BTreeMap::new()
