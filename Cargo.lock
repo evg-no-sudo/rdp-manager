@@ -1381,6 +1381,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "libsecret",
+ "percent-encoding",
  "pkg-config",
  "reqwest",
  "roxmltree",

@@ -489,6 +489,277 @@ struct Form {
     status: gtk::Label,
 }
 
+struct FolderPicker {
+    dialog: glib::WeakRef<adw::AlertDialog>,
+    folders: gtk::ListBox,
+    create: gtk::Button,
+    path: gtk::Label,
+    root: reqwest::Url,
+    selected: std::cell::RefCell<Option<reqwest::Url>>,
+    settings: WebDav,
+    token: Zeroizing<String>,
+}
+
+impl FolderPicker {
+    fn open(self: &Rc<Self>, url: reqwest::Url) {
+        let Some(dialog) = self.dialog.upgrade() else {
+            return;
+        };
+        dialog.set_response_enabled("select", false);
+        self.create.set_sensitive(false);
+        self.folders.set_sensitive(false);
+        let previous_path = self.path.text();
+        self.path
+            .set_text(tr!("Загрузка папок…", "Loading folders…"));
+        let mut settings = self.settings.clone();
+        settings.directory = url.to_string();
+        let token = self.token.clone();
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = gio::spawn_blocking(move || Dav::new(settings, token)?.folders())
+                .await
+                .unwrap_or_else(|_| Err(interrupted()));
+            let Some(picker) = weak.upgrade() else { return };
+            let Some(dialog) = picker.dialog.upgrade() else {
+                return;
+            };
+            picker.folders.set_sensitive(true);
+            match result {
+                Err(error) => {
+                    if picker.selected.borrow().is_some() {
+                        picker.path.set_text(&previous_path);
+                        picker.create.set_sensitive(true);
+                        dialog.set_response_enabled("select", true);
+                        let notice = adw::AlertDialog::builder()
+                            .heading(tr!("Не удалось открыть папку", "Could not open folder"))
+                            .body(error)
+                            .build();
+                        notice.add_response("ok", tr!("Закрыть", "Close"));
+                        notice.present(Some(&dialog));
+                    } else {
+                        picker.path.set_lines(-1);
+                        picker.path.set_ellipsize(gtk::pango::EllipsizeMode::None);
+                        picker.path.set_text(&error);
+                        picker.path.add_css_class("error");
+                    }
+                }
+                Ok(children) => {
+                    picker.create.set_sensitive(true);
+                    picker.path.remove_css_class("error");
+                    let relative = url
+                        .path()
+                        .strip_prefix(picker.root.path())
+                        .unwrap_or(url.path());
+                    picker.path.set_text(&format!(
+                        "/{}",
+                        percent_encoding::percent_decode_str(relative).decode_utf8_lossy()
+                    ));
+                    picker.folders.remove_all();
+                    if url != picker.root {
+                        let mut parent = url.clone();
+                        parent
+                            .path_segments_mut()
+                            .unwrap()
+                            .pop_if_empty()
+                            .pop()
+                            .push("");
+                        picker.row(
+                            tr!("На уровень выше", "Parent folder"),
+                            "go-up-symbolic",
+                            parent,
+                        );
+                    }
+                    if children.is_empty() {
+                        picker
+                            .folders
+                            .append(&label(tr!("Нет вложенных папок", "No subfolders")));
+                    }
+                    for (name, child) in children {
+                        picker.row(&name, "folder-symbolic", child);
+                    }
+                    *picker.selected.borrow_mut() = Some(url);
+                    dialog.set_response_enabled("select", true);
+                }
+            }
+        });
+    }
+
+    async fn new_folder(self: Rc<Self>) {
+        let Some(parent) = self.dialog.upgrade() else {
+            return;
+        };
+        let Some(url) = self.selected.borrow().clone() else {
+            return;
+        };
+        let name = gtk::Entry::builder()
+            .placeholder_text(tr!("Имя папки", "Folder name"))
+            .activates_default(true)
+            .build();
+        let dialog = adw::AlertDialog::builder()
+            .heading(tr!("Новая папка", "New folder"))
+            .extra_child(&name)
+            .build();
+        dialog.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("create", tr!("Создать", "Create")),
+        ]);
+        dialog.set_close_response("cancel");
+        dialog.set_default_response(Some("create"));
+        if dialog.choose_future(&parent).await != "create" {
+            return;
+        }
+        let mut settings = self.settings.clone();
+        settings.directory = url.to_string();
+        let token = self.token.clone();
+        let name = name.text().to_string();
+        self.create.set_sensitive(false);
+        self.folders.set_sensitive(false);
+        parent.set_response_enabled("select", false);
+
+        let result = gio::spawn_blocking(move || Dav::new(settings, token)?.create_folder(&name))
+            .await
+            .unwrap_or_else(|_| Err(interrupted()));
+        if !parent.is_visible() {
+            return;
+        }
+        match result {
+            Ok(child) => self.open(child),
+            Err(error) => {
+                self.create.set_sensitive(true);
+                self.folders.set_sensitive(true);
+                parent.set_response_enabled("select", true);
+                let notice = adw::AlertDialog::builder()
+                    .heading(tr!("Не удалось создать папку", "Could not create folder"))
+                    .body(error)
+                    .build();
+                notice.add_response("ok", tr!("Закрыть", "Close"));
+                notice.present(Some(&parent));
+            }
+        }
+    }
+
+    fn row(self: &Rc<Self>, name: &str, icon: &str, url: reqwest::Url) {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(name)
+            .activatable(true)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let weak = Rc::downgrade(self);
+        row.connect_activated(move |_| {
+            if let Some(picker) = weak.upgrade() {
+                picker.open(url.clone());
+            }
+        });
+        self.folders.append(&row);
+    }
+}
+
+impl Form {
+    async fn browse(&self, parent: &adw::Dialog) -> Result<()> {
+        let settings = WebDav::new(&self.directory.text(), &self.user.text())?;
+        let root = settings.browse_root()?;
+        let mut token = Zeroizing::new(self.token.text().to_string());
+        if token.is_empty() {
+            if let Some(old) = self.state.store.sync_config()?.filter(|s| {
+                s.on_start
+                    && s.settings
+                        .same_credentials(&Settings::Dav(settings.clone()))
+            }) {
+                token = credentials(&old.settings, "app").await?;
+            } else if let Some(old) =
+                WebDav::load()?.filter(|d| sync::source(d) == sync::source(&settings))
+            {
+                if let Some(saved) = secrets::lookup_webdav(&old.uid).await? {
+                    token = saved;
+                }
+            }
+        }
+        if token.is_empty() {
+            return Err(tr!(
+                "Введите пароль приложения WebDAV.",
+                "Enter the WebDAV app password."
+            )
+            .into());
+        }
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let path = label("");
+        path.set_selectable(false);
+        path.set_lines(3);
+        path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        content.append(&path);
+        let folders = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        content.append(
+            &gtk::ScrolledWindow::builder()
+                .min_content_height(250)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&folders)
+                .build(),
+        );
+        let create = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("folder-new-symbolic")
+                    .label(tr!("Новая папка…", "New folder…"))
+                    .build(),
+            )
+            .build();
+        content.append(&create);
+        let dialog = adw::AlertDialog::builder()
+            .heading(tr!("Папка синхронизации", "Sync folder"))
+            .extra_child(&content)
+            .build();
+        dialog.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("select", tr!("Выбрать эту папку", "Select this folder")),
+        ]);
+        dialog.set_close_response("cancel");
+        let picker = Rc::new(FolderPicker {
+            dialog: dialog.downgrade(),
+            folders,
+            create: create.clone(),
+            path,
+            root: root.clone(),
+            selected: Default::default(),
+            settings,
+            token,
+        });
+        let weak = Rc::downgrade(&picker);
+        create.connect_clicked(move |_| {
+            if let Some(picker) = weak.upgrade() {
+                glib::MainContext::default().spawn_local(picker.new_folder());
+            }
+        });
+        picker.open(root);
+        if dialog.choose_future(parent).await == "select" {
+            if let Some(url) = picker.selected.borrow().as_ref() {
+                self.directory.set_text(url.as_str());
+            }
+        }
+        Ok(())
+    }
+
+    fn choose_folder(self: Rc<Self>) {
+        let (Some(dialog), Some(root)) = (self.dialog.upgrade(), self.root.upgrade()) else {
+            return;
+        };
+        self.status.remove_css_class("error");
+        self.status.set_text("");
+        root.set_sensitive(false);
+        glib::MainContext::default().spawn_local(async move {
+            if let Err(message) = self.browse(&dialog).await {
+                self.status.set_text(&message);
+                self.status.add_css_class("error");
+            }
+            root.set_sensitive(true);
+        });
+    }
+}
+
 impl Form {
     async fn run(&self, parent: &adw::Dialog, disable: bool) -> Result<String> {
         let state = &self.state;
@@ -736,7 +1007,10 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
     )));
     let group = adw::PreferencesGroup::new();
     let directory = adw::EntryRow::builder()
-        .title(tr!("HTTPS URL каталога", "Folder HTTPS URL"))
+        .title(tr!(
+            "Сервер Nextcloud или URL папки WebDAV",
+            "Nextcloud server or WebDAV folder URL"
+        ))
         .build();
     directory.set_tooltip_text(Some("https://cloud.example/remote.php/dav/files/USER/RDP/"));
     let user = adw::EntryRow::builder()
@@ -752,6 +1026,19 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
     group.add(&directory);
     group.add(&user);
     group.add(&token);
+    group.set_description(Some(tr!("Для Nextcloud введите адрес сервера (https://cloud.example), логин и пароль приложения, затем выберите папку. Для других серверов укажите полный URL WebDAV.", "For Nextcloud, enter the server address (https://cloud.example), username and app password, then choose a folder. For other servers, enter the full WebDAV URL.")));
+    let browse = gtk::Button::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("folder-open-symbolic")
+                .label(tr!(
+                    "Подключиться и выбрать папку…",
+                    "Connect and choose folder…"
+                ))
+                .build(),
+        )
+        .build();
+    group.add(&browse);
     details.append(&group);
     let ssh_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let ssh = sftp_ui::SshFields::new(parent, &ssh_box, ssh_config.as_ref(), false);
@@ -830,6 +1117,12 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
         summary,
         edit: edit.clone(),
         status,
+    });
+    let weak = Rc::downgrade(&form);
+    browse.connect_clicked(move |_| {
+        if let Some(form) = weak.upgrade() {
+            form.choose_folder();
+        }
     });
     let weak = Rc::downgrade(&form);
     edit.connect_clicked(move |_| {

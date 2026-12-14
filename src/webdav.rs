@@ -37,6 +37,32 @@ impl Settings {
         })
     }
 
+    pub fn browse_root(&self) -> Result<Url> {
+        let mut url = directory_url(&self.directory)?;
+        if url.path() == "/" {
+            if matches!(self.username.as_str(), "." | "..") || self.username.contains(['/', '\\']) {
+                return Err(tr!(
+                    "Проверьте имя пользователя Nextcloud.",
+                    "Check the Nextcloud username."
+                )
+                .into());
+            }
+            url.path_segments_mut().unwrap().extend([
+                "remote.php",
+                "dav",
+                "files",
+                &self.username,
+                "",
+            ]);
+        } else if let Some((_, rest)) = url.path().split_once("/remote.php/dav/files/") {
+            if let Some((_, tail)) = rest.split_once('/') {
+                let end = url.as_str().len() - tail.len();
+                url = Url::parse(&url.as_str()[..end]).unwrap();
+            }
+        }
+        Ok(url)
+    }
+
     pub fn load() -> Result<Option<Self>> {
         let path = gtk::glib::user_config_dir().join("rdp-manager/webdav.json");
         if !path.exists() {
@@ -184,7 +210,7 @@ impl Dav {
             .basic_auth(&self.username, Some(self.password.as_str()))
     }
 
-    pub fn list(&self) -> Result<Vec<Snapshot>> {
+    fn propfind(&self) -> Result<Vec<u8>> {
         let response = self.request(Method::from_bytes(b"PROPFIND").unwrap(), self.base.clone())
             .header("Depth", "1").header("Content-Type", "application/xml; charset=utf-8")
             .body(r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getlastmodified/></d:prop></d:propfind>"#)
@@ -192,8 +218,38 @@ impl Dav {
         if response.status() != StatusCode::MULTI_STATUS {
             return Err(status_error(response.status()));
         }
-        let bytes = bounded(response, 2 * 1024 * 1024)?;
-        parse_listing(&self.base, &bytes)
+        bounded(response, 2 * 1024 * 1024)
+    }
+
+    pub fn list(&self) -> Result<Vec<Snapshot>> {
+        parse_listing(&self.base, &self.propfind()?)
+    }
+
+    pub fn folders(&self) -> Result<Vec<(String, Url)>> {
+        parse_folders(&self.base, &self.propfind()?)
+    }
+
+    pub fn create_folder(&self, name: &str) -> Result<Url> {
+        let target = child_folder(&self.base, name.trim()).ok_or_else(|| {
+            tr!(
+                "Введите имя одной папки без разделителей пути.",
+                "Enter a single folder name without path separators."
+            )
+            .to_string()
+        })?;
+        let response = self
+            .request(Method::from_bytes(b"MKCOL").unwrap(), target.clone())
+            .send()
+            .map_err(network_error)?;
+        match response.status() {
+            StatusCode::CREATED => Ok(target),
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::PRECONDITION_FAILED => Err(tr!(
+                "Такое имя уже занято или сервер не разрешает создание папок.",
+                "The name is taken or the server does not allow creating folders."
+            )
+            .into()),
+            status => Err(status_error(status)),
+        }
     }
 
     pub fn upload(&self, bytes: Vec<u8>) -> Result<String> {
@@ -299,6 +355,7 @@ fn status_error(status: StatusCode) -> String {
             "WebDAV: access denied to the selected folder."
         )
         .into(),
+        405 => tr!("WebDAV (405). Проверьте адрес папки. В настройках синхронизации Nextcloud нажмите «Подключиться и выбрать папку…».", "WebDAV (405). Check the folder URL. In Nextcloud sync settings, click Connect and choose folder.").into(),
         404 | 409 => tr!(
             "Каталог WebDAV не найден. Создайте папку в Nextcloud и укажите её точный WebDAV URL.",
             "WebDAV folder not found. Create it in Nextcloud and enter its exact WebDAV URL."
@@ -332,7 +389,55 @@ fn status_error(status: StatusCode) -> String {
     }
 }
 
+fn child_folder(base: &Url, name: &str) -> Option<Url> {
+    if name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+        || matches!(name, "" | "." | "..")
+    {
+        return None;
+    }
+    let mut child = base.clone();
+    child
+        .path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .push(name)
+        .push("");
+    Some(child)
+}
+
+fn parse_folders(base: &Url, bytes: &[u8]) -> Result<Vec<(String, Url)>> {
+    let mut folders = parse_entries(base, bytes, |name, collection, _| {
+        let segment = name.strip_suffix('/').unwrap_or(name);
+        if !collection || segment.is_empty() || segment.contains('/') {
+            return None;
+        }
+        let decoded = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .ok()?;
+        let child = child_folder(base, &decoded)?;
+        Some((decoded.into_owned(), child))
+    })?;
+    folders.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    Ok(folders)
+}
+
 fn parse_listing(base: &Url, bytes: &[u8]) -> Result<Vec<Snapshot>> {
+    let mut result = parse_entries(base, bytes, |name, collection, modified| {
+        (!collection && snapshot_name(name)).then(|| Snapshot {
+            name: name.into(),
+            modified: modified.chars().take(100).collect(),
+        })
+    })?;
+    result.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(result)
+}
+
+fn parse_entries<T>(
+    base: &Url,
+    bytes: &[u8],
+    entry: impl Fn(&str, bool, &str) -> Option<T>,
+) -> Result<Vec<T>> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         tr!(
             "Ответ WebDAV не в UTF-8.",
@@ -383,7 +488,7 @@ fn parse_listing(base: &Url, bytes: &[u8]) -> Result<Vec<Snapshot>> {
         let Some(name) = url.path().strip_prefix(base.path()) else {
             continue;
         };
-        if !snapshot_name(name) || !names.insert(name.to_owned()) {
+        if names.contains(name) {
             continue;
         }
         for propstat in response
@@ -404,32 +509,28 @@ fn parse_listing(base: &Url, bytes: &[u8]) -> Result<Vec<Snapshot>> {
             else {
                 continue;
             };
-            if prop
+            let collection = prop
                 .descendants()
-                .any(|node| node.has_tag_name(("DAV:", "collection")))
-            {
-                continue;
-            }
+                .any(|node| node.has_tag_name(("DAV:", "collection")));
             let modified = prop
                 .children()
                 .find(|node| node.has_tag_name(("DAV:", "getlastmodified")))
                 .and_then(|node| node.text())
                 .unwrap_or(tr!("Время не указано", "Time unavailable"));
-            result.push(Snapshot {
-                name: name.into(),
-                modified: modified.chars().take(100).collect(),
-            });
-            break;
+            if let Some(item) = entry(name, collection, modified) {
+                names.insert(name.to_owned());
+                result.push(item);
+                break;
+            }
         }
         if result.len() > 2000 {
             return Err(tr!(
-                "В каталоге более 2000 наборов. Используйте отдельную папку.",
-                "The folder contains more than 2,000 bundles. Use a separate folder."
+                "В каталоге более 2000 записей. Используйте отдельную папку.",
+                "The folder contains more than 2,000 entries. Use a separate folder."
             )
             .into());
         }
     }
-    result.sort_by(|a, b| b.name.cmp(&a.name));
     Ok(result)
 }
 
@@ -527,6 +628,55 @@ mod tests {
     }
 
     #[test]
+    fn folder_picker_uses_nextcloud_root_and_safe_children() {
+        let root = Settings::new("https://cloud.example:65443/", "john smith")
+            .unwrap()
+            .browse_root()
+            .unwrap();
+        assert_eq!(
+            root.as_str(),
+            "https://cloud.example:65443/remote.php/dav/files/john%20smith/"
+        );
+        let child = child_folder(&root, "Папка #1").unwrap();
+        assert_eq!(
+            Settings::new(child.as_str(), "john smith")
+                .unwrap()
+                .browse_root()
+                .unwrap(),
+            root
+        );
+        assert!(child.as_str().ends_with("%20%231/"));
+        let base = Settings::new("https://example.org/dav", "test")
+            .unwrap()
+            .browse_root()
+            .unwrap();
+        assert_eq!(base.as_str(), "https://example.org/dav/");
+        for name in ["", ".", "..", "a/b", "a\\b", "a\nb"] {
+            assert!(child_folder(&base, name).is_none());
+        }
+        let mut xml = String::from(r#"<multistatus xmlns="DAV:">"#);
+        for href in [
+            "/dav/",
+            "/dav/hello%20world/",
+            "/dav/a/b/",
+            "/dav/a%2Fb/",
+            "/dav/%5C/",
+            "https://other.example/dav/t/",
+            "/outside/",
+        ] {
+            xml.push_str(&format!("<response><href>{href}</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>"));
+        }
+        xml.push_str("</multistatus>");
+        assert_eq!(
+            parse_folders(&base, xml.as_bytes()).unwrap(),
+            vec![(
+                "hello world".to_owned(),
+                base.join("hello%20world/").unwrap()
+            )]
+        );
+    }
+
+    #[test]
     fn listing_filters_untrusted_origins_paths_and_failed_properties() {
         let base = Url::parse("https://example.test/dav/folder/").unwrap();
         let xml = br#"<d:multistatus xmlns:d="DAV:">
@@ -564,6 +714,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             for (method, status, headers, body) in [
                 ("PROPFIND", 207, "", br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/rdp-profiles-test.rdpm</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_vec()),
+                ("MKCOL /dav/My%20RDP/ ", 201, "", Vec::new()),
+                ("MKCOL /dav/My%20RDP/ ", 405, "", Vec::new()),
+                ("PROPFIND /dav/ ", 207, "", br#"<multistatus xmlns="DAV:"><response><href>/dav/My%20RDP/</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#.to_vec()),
                 ("PUT", 201, "", Vec::new()),
                 ("GET", 200, "", expected.clone()),
                 ("PUT", 412, "", Vec::new()),
@@ -606,6 +759,10 @@ mod tests {
             password: Zeroizing::new("synthetic-test-token".into()),
         };
         assert_eq!(dav.list().unwrap().len(), 1);
+        assert!(dav.create_folder("../bad").is_err());
+        let created = dav.create_folder("My RDP").unwrap();
+        assert!(dav.create_folder("My RDP").is_err());
+        assert_eq!(dav.folders().unwrap(), vec![("My RDP".to_owned(), created)]);
         dav.put("rdp-profiles-test.rdpm", payload.clone()).unwrap();
         assert!(dav.download("rdp-profiles-test.rdpm").unwrap() == payload);
         assert!(dav

@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        (tr!("В разработке","Unreleased"),tr!("В настройках синхронизации Nextcloud и WebDAV можно выбрать папку на сервере или создать новую.", "Browse or create a server folder in Nextcloud and WebDAV sync settings.")),
         (
             "1.0.0-rc.2",
             tr!(
