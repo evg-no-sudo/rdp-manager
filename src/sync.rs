@@ -665,15 +665,7 @@ mod tests {
         assert_eq!(b.profile_folders().unwrap()[&profile.uid], "Servers");
         profile.name = "Edited".into();
         a.save(&profile).unwrap();
-        let id = b
-            .profiles()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.uid == profile.uid)
-            .unwrap()
-            .id
-            .unwrap();
-        b.delete(id).unwrap();
+        b.delete(&profile.uid).unwrap();
         apply(&b, fetch(&b));
         let conflict = fetch(&a);
         assert_eq!(conflict.plan.changes()[0].direction, Direction::Conflict);
@@ -684,7 +676,7 @@ mod tests {
             .unwrap();
         apply(&b, fetch(&b));
         assert_eq!(b.profiles().unwrap().len(), 2);
-        a.delete(profile.id.unwrap()).unwrap();
+        a.delete(&profile.uid).unwrap();
         apply(&a, fetch(&a));
         let removal = fetch(&b);
         assert!(removal.plan.needs_review());

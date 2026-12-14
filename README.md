@@ -35,21 +35,21 @@ RDP-клиент для Linux на Rust, GTK4, libadwaita и FreeRDP. Подкл
 
 ## Установка
 
-**1.0.0-rc.3 — кандидат в релиз.** Для обновления из версии 0.1.0-63 выберите **Подключения → ⋮ → Канал обновлений → Beta**.
+**1.0.0-rc.4 — кандидат в релиз.** Для обновления из версии 0.1.0-63 выберите **Подключения → ⋮ → Канал обновлений → Beta**.
 
-Скачайте DEB для своей системы из [1.0.0-rc.3](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.3). Все пакеты собраны для amd64. В пакет для Debian 12 включены совместимые GLib, GTK и libadwaita. К релизу приложены подписанные контрольные суммы.
+Скачайте DEB для своей системы из [1.0.0-rc.4](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.4). Все пакеты собраны для amd64. В пакет для Debian 12 включены совместимые GLib, GTK и libadwaita. К релизу приложены подписанные контрольные суммы.
 
 | Система | Пакет |
 | --- | --- |
-| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_1.0.0-rc.3_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_1.0.0-rc.3_ubuntu26.04_amd64.deb` |
-| Debian 12 | `rdp-manager_1.0.0-rc.3_debian12_amd64.deb` |
-| Debian 13 | `rdp-manager_1.0.0-rc.3_debian13_amd64.deb` |
+| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_1.0.0-rc.4_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_1.0.0-rc.4_ubuntu26.04_amd64.deb` |
+| Debian 12 | `rdp-manager_1.0.0-rc.4_debian12_amd64.deb` |
+| Debian 13 | `rdp-manager_1.0.0-rc.4_debian13_amd64.deb` |
 
 Для Mint 22.3 или Ubuntu 24.04 выполните из папки загрузки
 
 ```sh
-sudo apt install ./rdp-manager_1.0.0-rc.3_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_1.0.0-rc.4_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
@@ -59,12 +59,12 @@ rdp-manager
 
 В RC2 откройте **Подключения → ⋮ → Настройки → Канал обновлений**. В 1.0.0-rc.1 канал доступен прямо в меню ⋮. **Stable** (по умолчанию) предлагает только стабильные версии. **Beta** также включает бета-версии и кандидаты в релиз. Выбор действует при запуске и ручной проверке. Смена канала не понижает установленную версию.
 
-Скачайте AppImage и файл SHA-256 со [страницы релиза](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.3). Запустите из папки загрузки:
+Скачайте AppImage и файл SHA-256 со [страницы релиза](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.4). Запустите из папки загрузки:
 
 ```sh
-sha256sum -c rdp-manager_1.0.0-rc.3_x86_64.AppImage.sha256
-chmod +x rdp-manager_1.0.0-rc.3_x86_64.AppImage
-./rdp-manager_1.0.0-rc.3_x86_64.AppImage
+sha256sum -c rdp-manager_1.0.0-rc.4_x86_64.AppImage.sha256
+chmod +x rdp-manager_1.0.0-rc.4_x86_64.AppImage
+./rdp-manager_1.0.0-rc.4_x86_64.AppImage
 ```
 
 [Совместимость, проверенные сценарии и сборка](docs/APPIMAGE.md).

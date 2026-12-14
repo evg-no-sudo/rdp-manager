@@ -572,8 +572,8 @@ impl Store {
         Ok(added)
     }
 
-    pub fn delete(&self, id: i64) -> Result<()> {
-        self.0.execute("DELETE FROM profiles WHERE id=?1", [id])?;
+    pub fn delete(&self, uid: &str) -> Result<()> {
+        self.0.execute("DELETE FROM profiles WHERE uid=?1", [uid])?;
         Ok(())
     }
 
@@ -889,7 +889,7 @@ mod tests {
             )
             .is_err());
         assert_eq!(store.profiles()?.len(), 2);
-        store.delete(copy_id)?;
+        store.delete(&copy.uid)?;
         let remaining: i64 = store.0.query_row(
             "SELECT count(*) FROM session_options WHERE profile_uid=?1",
             [&copy.uid],
@@ -922,7 +922,7 @@ mod tests {
         profile.host = "rdp://server".into();
         profile.port = 3389;
         assert!(store.save(&profile).is_err());
-        store.delete(profile.id.unwrap())?;
+        store.delete(&profile.uid)?;
         assert!(store.profiles()?.is_empty());
         profile.host = "server.example.test".into();
         assert!(store.save(&profile).is_err());

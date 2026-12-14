@@ -251,7 +251,26 @@ pub fn refresh(state: &Rc<State>) {
                         .build();
                     let popover = gtk::Popover::new();
                     let clone_button = gtk::Button::with_label(tr!("Клонировать…", "Duplicate…"));
-                    popover.set_child(Some(&clone_button));
+                    let actions = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                    clone_button.add_css_class("flat");
+                    actions.append(&clone_button);
+                    let delete = gtk::Button::with_label(tr!("Удалить…", "Delete…"));
+                    delete.add_css_class("flat");
+                    delete.add_css_class("error");
+                    actions.append(&delete);
+                    popover.set_child(Some(&actions));
+                    let delete_state = state.clone();
+                    let selected = profile.clone();
+                    let menu = popover.downgrade();
+                    delete.connect_clicked(move |button| {
+                        if let Some(window) = button.root().and_downcast::<adw::ApplicationWindow>()
+                        {
+                            if let Some(menu) = menu.upgrade() {
+                                menu.popdown();
+                            }
+                            confirm_delete(&window, delete_state.clone(), selected.clone());
+                        }
+                    });
                     more.set_popover(Some(&popover));
                     row.add_suffix(&more);
                     let weak_popover = popover.downgrade();
@@ -840,7 +859,7 @@ fn edit_draft(
             }
         });
     });
-    if let Some(id) = profile.id {
+    if profile.id.is_some() {
         let delete = gtk::Button::with_label(tr!("Удалить профиль…", "Delete Profile…"));
         delete.add_css_class("error");
         delete.add_css_class("flat");
@@ -870,61 +889,15 @@ fn edit_draft(
                 });
             }
         });
-        let weak_dialog = dialog.downgrade();
-        let weak_form = layout.downgrade();
-        let delete_error = error.clone();
-        let weak_popover = popover.downgrade();
         let weak_parent = dialog.downgrade();
+        let menu = popover.downgrade();
         delete.connect_clicked(move |_| {
-            let Some(parent)=weak_parent.upgrade() else {return};
-            if let Some(popover)=weak_popover.upgrade(){popover.popdown();}
-            let confirm = adw::AlertDialog::builder()
-                .heading(tr!("Удалить профиль и локальный пароль?", "Delete the profile and its saved password?"))
-                .body(tr!("Сохранённые параметры и пароль этого подключения на этом ПК будут удалены. Это действие нельзя отменить.", "This removes the saved settings and password from this computer."))
-                .build();
-            confirm.add_responses(&[("cancel", tr!("Отмена", "Cancel")), ("delete", tr!("Удалить", "Delete"))]);
-            confirm.set_default_response(Some("cancel"));
-            confirm.set_close_response("cancel");
-            confirm.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-            let state = state.clone();
-            let weak_dialog = weak_dialog.clone();
-            let weak_form = weak_form.clone();
-            let error = delete_error.clone();
-            let uid = profile.uid.clone();
-            confirm.connect_response(None, move |_, response| {
-                if response != "delete" { return; }
-                let (Some(dialog), Some(form)) = (weak_dialog.upgrade(), weak_form.upgrade()) else { return; };
-                let Some(operation) = state.operation(&uid) else {
-                    show_error(&error, tr!("В другом окне выполняется операция с этим профилем.", "This profile is being updated in another window."));
-                    error.set_visible(true);
-                    return;
-                };
-                dialog.set_can_close(false);
-                form.set_sensitive(false);
-                let state = state.clone();
-                let uid = uid.clone();
-                let error = error.clone();
-                gtk::glib::MainContext::default().spawn_local(async move {
-                    let result = match secrets::clear(&uid).await {
-                        Ok(()) => match secrets::clear_gateway(&uid).await {
-                            Ok(()) => state.store.delete(id),
-                            Err(message) => Err(message.into()),
-                        },
-                        Err(message) => Err(message.into()),
-                    };
-                    drop(operation);
-                    form.set_sensitive(true);
-                    dialog.set_can_close(true);
-                    match result {
-                        Ok(()) => { refresh(&state); dialog.close(); }
-                        Err(message) => {
-                            show_error(&error, &tr_format!("Профиль не удалён. {message}", "Profile deletion failed. {message}"));
-                            error.set_visible(true);
-                        }
-                    }
-                });
-            });
-            confirm.present(Some(&parent));
+            if let Some(parent) = weak_parent.upgrade() {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+                confirm_delete(&parent, state.clone(), profile.clone());
+            }
         });
     }
     let scroll = gtk::ScrolledWindow::builder()
@@ -976,6 +949,77 @@ fn show_status(label: &gtk::Label, message: &str, class: &str) {
     label.add_css_class(class);
     label.set_text(message);
     label.set_visible(true);
+}
+
+fn confirm_delete(parent: &impl IsA<gtk::Widget>, state: Rc<State>, profile: Profile) {
+    let parent = parent.as_ref().clone();
+    let name = &profile.name;
+    let host = &profile.host;
+    let port = profile.port;
+    let confirm = adw::AlertDialog::builder()
+        .heading(tr!("Удалить подключение?", "Delete connection?"))
+        .body(tr_format!(
+            "«{name}» ({host}:{port})\n\nПрофиль и сохранённые на этом ПК пароли подключения и шлюза будут удалены. Это действие нельзя отменить.",
+            "“{name}” ({host}:{port})\n\nThis will delete the profile and its connection and gateway passwords saved on this computer. This cannot be undone."
+        ))
+        .build();
+    confirm.add_responses(&[
+        ("cancel", tr!("Отмена", "Cancel")),
+        ("delete", tr!("Удалить", "Delete")),
+    ]);
+    confirm.set_default_response(Some("cancel"));
+    confirm.set_close_response("cancel");
+    confirm.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    let task = async move {
+        if confirm.choose_future(&parent).await != "delete" {
+            return;
+        }
+        let editor = parent.downcast_ref::<adw::Dialog>();
+        if let Some(dialog) = editor {
+            dialog.set_can_close(false);
+            if let Some(child) = dialog.child() {
+                child.set_sensitive(false);
+            }
+        }
+        let result = delete_profile(&state, &profile.uid).await;
+        if let Some(dialog) = editor {
+            dialog.set_can_close(true);
+            if let Some(child) = dialog.child() {
+                child.set_sensitive(true);
+            }
+        }
+        match result {
+            Ok(()) => {
+                refresh(&state);
+                if let Some(dialog) = editor {
+                    dialog.close();
+                }
+            }
+            Err(error) if parent.root().is_some() => {
+                let notice = adw::AlertDialog::builder()
+                    .heading(tr!(
+                        "Не удалось удалить подключение",
+                        "Could not delete connection"
+                    ))
+                    .body(error.to_string())
+                    .build();
+                notice.add_response("close", tr!("Закрыть", "Close"));
+                notice.present(Some(&parent));
+            }
+            Err(_) => {}
+        }
+    };
+    gtk::glib::MainContext::default().spawn_local(task);
+}
+
+async fn delete_profile(state: &Rc<State>, uid: &str) -> crate::store::Result<()> {
+    let _operation = state.operation(uid).ok_or(tr!(
+        "В другом окне выполняется операция с этим профилем.",
+        "This profile is being updated in another window."
+    ))?;
+    secrets::clear(uid).await?;
+    secrets::clear_gateway(uid).await?;
+    state.store.delete(uid)
 }
 
 fn show_error(label: &gtk::Label, message: &str) {
