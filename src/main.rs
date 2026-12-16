@@ -2,6 +2,7 @@
 mod i18n;
 mod changelog;
 mod clipboard_files;
+mod display;
 mod import_ui;
 mod profiles_ui;
 mod rdp;

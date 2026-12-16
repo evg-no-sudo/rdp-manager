@@ -585,42 +585,11 @@ fn edit_draft(
         ],
         options.quality,
     );
-    let resolution = combo(
-        tr!("Разрешение", "Resolution"),
-        &[
-            (
-                tr!("По размеру окна", "Fit window"),
-                tr!(
-                    "Автоматически — по размеру окна",
-                    "Automatic — match window size"
-                ),
-            ),
-            (
-                "1280 × 720",
-                tr!(
-                    "Фиксированное разрешение 1280 × 720",
-                    "Fixed resolution 1280 × 720"
-                ),
-            ),
-            (
-                "1600 × 900",
-                tr!(
-                    "Фиксированное разрешение 1600 × 900",
-                    "Fixed resolution 1600 × 900"
-                ),
-            ),
-            (
-                "1920 × 1080",
-                tr!(
-                    "Фиксированное разрешение 1920 × 1080",
-                    "Fixed resolution 1920 × 1080"
-                ),
-            ),
-        ],
-        options.resolution,
-    );
+    let screen = crate::display::Controls::new(options.resolution, options.display);
     display.add_row(&quality);
-    display.add_row(&resolution);
+    for row in screen.rows() {
+        display.add_row(row);
+    }
     keyboard.add_row(&keyboard_layout);
     let shared_folder = adw::EntryRow::builder()
         .title(tr!(
@@ -849,6 +818,7 @@ fn edit_draft(
             let folder_text = folder.text();
             let selected_folder = folder_text.trim();
             let folder_update = (new_profile || selected_folder != initial_folder).then_some(selected_folder);
+            let (resolution,display)=screen.read()?;
             save_state.store.save_with_folder(&Profile {
                 id: save_id.get(),
                 uid: uid.clone(),
@@ -858,7 +828,7 @@ fn edit_draft(
                 username: username.text().trim().into(),
                 domain: domain.text().trim().into(),
             }, &SessionOptions { keyboard_layout:if keyboard_layout.selected()==0 {0x419}else{0x409},
-                quality:quality.selected(), resolution:resolution.selected(), shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), audio_playback:audio_playback.is_active(), microphone:microphone.is_active(), legacy_rdp:legacy_rdp.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
+                quality:quality.selected(), resolution,display, shared_folder:shared_folder.text().trim().into(), smartcards:smartcards.is_active(), printers:printers.is_active(), audio_playback:audio_playback.is_active(), microphone:microphone.is_active(), legacy_rdp:legacy_rdp.is_active(), gateway_host, gateway_port, gateway_username }, folder_update)
                 .map(|id| (id, identity))
         })();
         let (id, gateway_identity) = match result {

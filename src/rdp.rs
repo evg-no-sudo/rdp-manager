@@ -150,7 +150,6 @@ pub struct Config {
     pub desktop_scale: u16,
     pub keyboard_layout: u32,
     pub quality: u32,
-    pub auto_resize: bool,
 }
 #[derive(Debug)]
 pub struct Certificate {
@@ -1065,6 +1064,7 @@ pub fn remote_point(
     view_h: f64,
     width: u32,
     height: u32,
+    stretch: bool,
 ) -> Option<(u16, u16)> {
     if ![x, y, view_w, view_h].iter().all(|v| v.is_finite())
         || view_w <= 0.0
@@ -1074,11 +1074,16 @@ pub fn remote_point(
     {
         return None;
     }
-    let scale = (view_w / width as f64).min(view_h / height as f64);
-    let left = (view_w - width as f64 * scale) / 2.0;
-    let top = (view_h - height as f64 * scale) / 2.0;
-    let x = (x - left) / scale;
-    let y = (y - top) / scale;
+    let (sx, sy) = (view_w / width as f64, view_h / height as f64);
+    let (sx, sy) = if stretch {
+        (sx, sy)
+    } else {
+        (sx.min(sy), sx.min(sy))
+    };
+    let left = (view_w - width as f64 * sx) / 2.0;
+    let top = (view_h - height as f64 * sy) / 2.0;
+    let x = (x - left) / sx;
+    let y = (y - top) / sy;
     if x < 0.0 || y < 0.0 || x >= width as f64 || y >= height as f64 {
         return None;
     }
@@ -1149,11 +1154,15 @@ mod tests {
     #[test]
     fn pointer_coordinates_include_scale_and_letterbox() {
         assert_eq!(
-            remote_point(500.0, 400.0, 1000.0, 800.0, 1280, 720),
+            remote_point(500.0, 400.0, 1000.0, 800.0, 1280, 720, false),
             Some((640, 360))
         );
-        assert!(remote_point(500.0, 10.0, 1000.0, 800.0, 1280, 720).is_none());
-        assert!(remote_point(f64::NAN, 0.0, 100.0, 100.0, 10, 10).is_none());
+        assert_eq!(
+            remote_point(500.0, 10.0, 1000.0, 800.0, 1280, 720, true),
+            Some((640, 9))
+        );
+        assert!(remote_point(500.0, 10.0, 1000.0, 800.0, 1280, 720, false).is_none());
+        assert!(remote_point(f64::NAN, 0.0, 100.0, 100.0, 10, 10, false).is_none());
         assert_eq!(Input::scan(0x11d, false, false).flags, 0x8100);
     }
     #[test]
@@ -1192,7 +1201,6 @@ mod tests {
             width: 640,
             height: 480,
             desktop_scale: 125,
-            auto_resize: false,
             keyboard_layout: 0x419,
             quality: 0,
         }

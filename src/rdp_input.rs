@@ -132,6 +132,7 @@ fn point(picture: &gtk::Picture, x: f64, y: f64, size: (u32, u32)) -> Option<(u1
         picture.height() as f64,
         size.0,
         size.1,
+        picture.content_fit() == gtk::ContentFit::Fill,
     )
 }
 

@@ -990,7 +990,7 @@ fn create_session_window(
                 .upgrade()
                 .and_then(|tabs| tabs.selected_page())
                 .and_then(|page| page.child().last_child())
-                .and_downcast::<gtk::Picture>()
+                .and_then(crate::display::session_picture)
                 .filter(|picture| picture.is_mapped() && picture.is_sensitive())
             {
                 picture.grab_focus();

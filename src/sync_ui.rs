@@ -370,12 +370,7 @@ fn describe(value: Option<&Item>) -> String {
             4 => "AVC444",
             _ => tr!("Автографика", "Auto graphics"),
         },
-        match v.resolution {
-            1 => "1280 × 720",
-            2 => "1600 × 900",
-            3 => "1920 × 1080",
-            _ => tr!("По размеру окна", "Fit window"),
-        }
+        v.display.summary(v.resolution)
     ));
     line
 }

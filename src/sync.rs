@@ -26,6 +26,11 @@ pub struct Item {
     pub keyboard_layout: u32,
     pub quality: u32,
     pub resolution: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::display::DisplayOptions::is_default"
+    )]
+    pub display: crate::display::DisplayOptions,
     pub gateway_host: String,
     pub gateway_port: u16,
     pub gateway_username: String,
@@ -38,6 +43,7 @@ impl Item {
             keyboard_layout: self.keyboard_layout,
             quality: self.quality,
             resolution: self.resolution,
+            display: self.display,
             gateway_host: self.gateway_host.clone(),
             gateway_port: self.gateway_port,
             gateway_username: self.gateway_username.clone(),
@@ -204,6 +210,7 @@ impl Store {
                     keyboard_layout: o.keyboard_layout,
                     quality: o.quality,
                     resolution: o.resolution,
+                    display: o.display,
                     gateway_host: o.gateway_host,
                     gateway_port: o.gateway_port,
                     gateway_username: o.gateway_username,
@@ -794,6 +801,32 @@ mod tests {
         assert_eq!(next.existing_duplicates(), 1);
         assert_eq!(commit(&a, next), exact);
         assert_eq!(a.profiles().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sync_custom_display_and_read_old_profiles() {
+        let a = store();
+        let b = store();
+        let p = add(&a, "Test");
+        let old = serde_json::to_string(&snapshot(&a)).unwrap();
+        assert!(!old.contains("\"display\""));
+        let doc: Document = serde_json::from_str(&old).unwrap();
+        doc.validate().unwrap();
+        let mut opts = a.session_options(&p.uid).unwrap();
+        opts.resolution = crate::display::CUSTOM;
+        opts.display = crate::display::DisplayOptions {
+            scale: 150,
+            mode: 2,
+            custom: Some((2400, 1600)),
+        };
+        a.save_with_options(&p, &opts).unwrap();
+        let doc: Document =
+            serde_json::from_slice(&serde_json::to_vec(&snapshot(&a)).unwrap()).unwrap();
+        commit(&b, plan(&b, &doc));
+        let copy = b.session_options(&p.uid).unwrap();
+        assert_eq!(copy.display, opts.display);
+        assert_eq!(copy.resolution, opts.resolution);
+        assert!(plan(&b, &doc).changes().is_empty());
     }
 
     #[test]

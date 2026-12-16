@@ -1,5 +1,5 @@
 use crate::{
-    clipboard_files,
+    clipboard_files, display,
     rdp::{self, CertificateDecision, Config, Event},
     rdp_input, secrets,
     store::Profile,
@@ -394,15 +394,12 @@ async fn connect_saved(
             }
             path.to_string_lossy().into_owned()
         };
-        let scale = desktop_scale(tabs);
-        let (width, height) = match options.resolution {
-            1 => (1280, 720),
-            2 => (1600, 900),
-            3 => (1920, 1080),
-            _ => rdp::desktop_size(tabs.width(), tabs.height(), scale)
-                .map(|(w, h)| (u32::from(w), u32::from(h)))
-                .unwrap_or((1280, 720)),
-        };
+        let local_scale = desktop_scale(tabs);
+        let (w, h, scale) = options
+            .display
+            .dimensions(options.resolution, tabs, local_scale)
+            .unwrap_or((1280, 720, options.display.remote_scale(local_scale)));
+        let (width, height) = (u32::from(w), u32::from(h));
         let config = Config {
             host: profile.host.clone(),
             port: profile.port,
@@ -424,13 +421,16 @@ async fn connect_saved(
             desktop_scale: scale,
             keyboard_layout: options.keyboard_layout,
             quality: options.quality,
-            auto_resize: options.resolution == 0,
         };
-        Ok::<_, Box<dyn std::error::Error>>((profile, config))
+        Ok::<_, Box<dyn std::error::Error>>((
+            profile,
+            config,
+            (options.resolution, options.display),
+        ))
     }
     .await;
     match result {
-        Ok((profile, config)) => open(tabs, state, profile, config),
+        Ok((profile, config, screen)) => open(tabs, state, profile, config, screen),
         Err(error) => {
             let alert = adw::AlertDialog::builder()
                 .heading(tr!("Не удалось подключиться", "Could not connect"))
@@ -569,7 +569,13 @@ fn toggle_fullscreen(widget: &impl IsA<gtk::Widget>) {
 
 pub(crate) const SESSION_TOOLBAR: &str = "rdp-session-toolbar";
 
-fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config) {
+fn open(
+    tabs: &adw::TabView,
+    state: Rc<State>,
+    profile: Profile,
+    config: Config,
+    screen: (u32, display::DisplayOptions),
+) {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     toolbar.set_widget_name(SESSION_TOOLBAR);
@@ -717,7 +723,26 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
         .can_target(true)
         .sensitive(false)
         .build();
-    root.append(&picture);
+    let scroll = display::canvas(&picture);
+    root.append(&scroll);
+    let current = Rc::new(Cell::new(screen));
+    let change = gtk::Button::with_label(tr!("Экран сеанса…", "Session display…"));
+    options_box.insert_child_after(&change, Some(&cad));
+    let menu = popover.downgrade();
+    let target = picture.downgrade();
+    let selection = current.clone();
+    change.connect_clicked(move |_| {
+        if let Some(menu) = menu.upgrade() {
+            menu.popdown();
+        }
+        if let Some(picture) = target.upgrade() {
+            display::edit_session(&picture, selection.clone());
+        }
+    });
+    picture
+        .bind_property("sensitive", &change, "sensitive")
+        .sync_create()
+        .build();
     let page = tabs.append(&root);
     page.set_title(&profile.name);
     indicate_connection(
@@ -742,7 +767,11 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
         }
     };
     let initial_size = (config.width, config.height);
-    let auto_resize = config.auto_resize;
+    let initial_layout = (
+        config.width as u16,
+        config.height as u16,
+        config.desktop_scale,
+    );
     let capture_default = state.capture_enabled().get();
     let (control, events) = match rdp::start_session(config, state.reconnect_enabled().get()) {
         Ok(session) => session,
@@ -925,28 +954,31 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
     let shown = Cell::new(0u64);
     let last_trace = Cell::new(std::time::Instant::now());
     let measured = Cell::new(None);
-    let requested = Cell::new(None);
+    let requested = Cell::new(Some(initial_layout));
+    let last_view = Cell::new(None);
+    let view = scroll.downgrade();
     let changed_at = Cell::new(std::time::Instant::now());
     let rendering_on_tick = rendering.clone();
     picture.add_tick_callback(move |picture, _| {
         if !rendering_on_tick.get() {
             return glib::ControlFlow::Break;
         }
-        if auto_resize {
-            let scale = desktop_scale(picture);
-            let dimensions = rdp::desktop_size(picture.width(), picture.height(), scale)
-                .map(|(w, h)| (w, h, scale));
-            if dimensions != measured.get() {
-                measured.set(dimensions);
-                changed_at.set(std::time::Instant::now());
-            }
-            if let Some((w, h, scale)) = dimensions.filter(|value| {
-                Some(*value) != requested.get()
-                    && changed_at.get().elapsed() >= Duration::from_millis(200)
-            }) {
-                frame_control.resize(w, h, scale);
-                requested.set(dimensions);
-            }
+        let Some(view) = view.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let (id, settings) = current.get();
+        let local_scale = desktop_scale(&view);
+        let dimensions = settings.dimensions(id, &view, local_scale);
+        if dimensions != measured.get() {
+            measured.set(dimensions);
+            changed_at.set(std::time::Instant::now());
+        }
+        if let Some((w, h, scale)) = dimensions.filter(|value| {
+            Some(*value) != requested.get()
+                && changed_at.get().elapsed() >= Duration::from_millis(200)
+        }) {
+            frame_control.resize(w, h, scale);
+            requested.set(dimensions);
         }
         let control = &frame_control;
         if let Some(frame) = control.take_frame() {
@@ -961,6 +993,10 @@ fn open(tabs: &adw::TabView, state: Rc<State>, profile: Profile, config: Config)
             );
             picture.set_paintable(Some(&texture));
             shown.set(shown.get() + 1);
+        }
+        let layout = (settings.mode, size.get(), local_scale);
+        if last_view.replace(Some(layout)) != Some(layout) {
+            display::layout(&view, picture, settings.mode, size.get(), local_scale);
         }
         if trace_graphics && last_trace.get().elapsed() >= Duration::from_secs(3) {
             let elapsed = last_trace.get().elapsed().as_secs_f64();
