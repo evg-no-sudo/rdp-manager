@@ -35,21 +35,21 @@ RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to 
 
 ## Installation
 
-**1.0.0-rc.7 is a release candidate.** To update from 0.1.0-63, select **Connections → ⋮ → Update channel → Beta**.
+**1.0.0-rc.8 is a release candidate.** To update from 0.1.0-63, select **Connections → ⋮ → Update channel → Beta**.
 
-Download the DEB for your system from [1.0.0-rc.7](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.7). All packages are amd64. Debian 12 bundles compatible GLib, GTK and libadwaita. The release includes signed checksums.
+Download the DEB for your system from [1.0.0-rc.8](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.8). All packages are amd64. Debian 12 bundles compatible GLib, GTK and libadwaita. The release includes signed checksums.
 
 | System | Package |
 | --- | --- |
-| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_1.0.0-rc.7_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_1.0.0-rc.7_ubuntu26.04_amd64.deb` |
-| Debian 12 | `rdp-manager_1.0.0-rc.7_debian12_amd64.deb` |
-| Debian 13 | `rdp-manager_1.0.0-rc.7_debian13_amd64.deb` |
+| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_1.0.0-rc.8_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_1.0.0-rc.8_ubuntu26.04_amd64.deb` |
+| Debian 12 | `rdp-manager_1.0.0-rc.8_debian12_amd64.deb` |
+| Debian 13 | `rdp-manager_1.0.0-rc.8_debian13_amd64.deb` |
 
 For Mint 22.3 or Ubuntu 24.04, run from the download directory
 
 ```sh
-sudo apt install ./rdp-manager_1.0.0-rc.7_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_1.0.0-rc.8_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
@@ -59,12 +59,12 @@ If you use AppImage 0.1.0-61 or earlier, replace the file manually. Starting wit
 
 In RC2, open **Connections → ⋮ → Settings → Update channel**. In 1.0.0-rc.1 the channel is available directly in the ⋮ menu. **Stable** (default) offers stable releases only. **Beta** also includes betas and release candidates. Both automatic and manual checks use this setting. Switching channels does not downgrade the installed version.
 
-Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.7). Run from the download directory:
+Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.8). Run from the download directory:
 
 ```sh
-sha256sum -c rdp-manager_1.0.0-rc.7_x86_64.AppImage.sha256
-chmod +x rdp-manager_1.0.0-rc.7_x86_64.AppImage
-./rdp-manager_1.0.0-rc.7_x86_64.AppImage
+sha256sum -c rdp-manager_1.0.0-rc.8_x86_64.AppImage.sha256
+chmod +x rdp-manager_1.0.0-rc.8_x86_64.AppImage
+./rdp-manager_1.0.0-rc.8_x86_64.AppImage
 ```
 
 Bidirectional RDP file clipboard transfers were verified with Debian 12 xrdp and the AppImage running on CachyOS under X11 and Wayland. If FUSE mounting is unavailable, use `--appimage-extract-and-run` to start the application. Incoming RDP file clipboard transfers still require FUSE. See the [compatibility and build guide](docs/APPIMAGE.md) (Russian).
