@@ -1,24 +1,38 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC8](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.8)
 
-## Linux priorities
+We’re preparing Linux RDP Manager 1.0.0. With RC8, we’re focusing on how remote desktops look across different displays and what happens to saved profiles during upgrades and sync.
 
-1. **Stable release.** Direct sessions recovered after a Windows 11 network interruption and after Windows 11 and Debian 12/xrdp reboots. Cancellation was tested on a local fixture. Windows Server 2019 RD Gateway tests covered shared and separate credentials and rejecting and accepting a replacement gateway certificate. Verified transport recovery, cancellation and target certificate rotation behind the gateway. A graceful gateway service stop ended the test session with a user-logoff code. Tested CAP and RAP denials, invalid gateway credentials and a successful connection from the AppImage GUI. Verified session startup without the default PulseAudio socket. Verified the GitHub update from 62 to 63 and AppImage restart with and without FUSE in a local 1.0.0-rc.1 build. After publishing the RC, verify that Beta offers it and Stable does not.
-2. **Profile sync.** The test branch supports Nextcloud/WebDAV and SFTP/SSH at startup and on demand, including groups, deletions and conflict resolution. Test other WebDAV servers and recovery after file loss. Extend sync to local folders, then assess SMB. [Requirements](docs/SYNC.md)
-3. **File transfers and performance.** Show progress, speed, result and cancellation per transfer. Benchmark Windows RDS and xrdp transfers in both directions. Verify hardware decoding on Intel, AMD and NVIDIA, input latency, and multi-monitor fullscreen. [Performance plan](docs/PERFORMANCE.md)
-4. **Devices and sign-in.** Expand coverage of existing PC/SC and CUPS redirection on Windows RDS and xrdp. Test token reinsertion and print a test page. Track direct USB redirection and optional ticket-based Kerberos SSO without joining the computer to the domain as separate tasks.
+## Before 1.0.0
 
-## Packaging and validation
+- [ ] **4K on Windows and xrdp.** Our test server received a 3840 × 2160 request at 200% scaling, but it draws a 640 × 480 frame. We still need to check text clarity, pointer accuracy and scrolling at actual size on a full 4K desktop.
+- [ ] **Two monitors with different scale factors.** Move a window between displays, enter fullscreen and switch back. Check 125%, 150%, 175% and 200% under X11 and Wayland. A manual scale should stay put. Automatic scaling should follow the monitor.
+- [ ] **Sync across two computers.** Test simultaneous edits, deletions and reconnecting after file recovery on Nextcloud, another WebDAV server and SFTP. Check that sync doesn’t duplicate profiles or silently bring back deleted connections.
+- [ ] **Upgrading from the previous release.** Repeat in-app updates for all four DEB builds and for AppImage with and without FUSE. Check profiles, folders, history and access to saved passwords after restart.
+- [ ] **Everyday use.** Test Cinnamon, GNOME and KDE Plasma. Switch tabs with keyboard capture on, copy files between sessions and reconnect both directly and through RD Gateway.
 
-- **DEB.** Keep separate amd64 builds for Ubuntu 24.04 / Mint 22.3, Ubuntu 26.04, Debian 12 and Debian 13. Automate builds, signing, and upgrade checks from the preceding version. The Debian 12 package bundles compatible graphical libraries.
-- **Desktop environments.** Test Cinnamon, GNOME and KDE Plasma on X11 and Wayland where available. Cover HiDPI, keyboard capture, Secret Service, files and audio. Test microphones with servers that allow audio recording redirection.
-- **AppImage.** Builds are available for x86-64. Bidirectional RDP file clipboard transfers were verified with Debian 12/xrdp, including from CachyOS under X11 and Wayland (nested Weston). Wayland checks on Debian 10/11, Arch and Red Hat UBI covered opening the application window. [Validation results](docs/APPIMAGE.md) (Russian)
-- **Next AppImage checks.** On clean systems, test the file clipboard with Windows RDS, Secret Service, audio and a physical PC/SC token. Verified an extract-and-run update on Wayland and a FUSE update with saved profiles on Debian 12/X11. Repeat after publishing the first build with in-app installation.
-- **Flatpak and native packages.** For Flatpak, validate clipboard files, password storage and smart-card access. Decide whether to ship native Arch and RHEL packages after testing the portable formats.
+## What we’ve verified
 
-## Android
+| Test | Result |
+| --- | --- |
+| RC7 to RC8 | AppImage upgraded the test database. Automatic resolution and all three existing presets were preserved. |
+| Update channels | RC7 offers RC8 on Beta and skips it on Stable. |
+| Session display | We tested GTK controls and scrolling under X11 and Wayland. The test server received new dimensions and scale from the active tab without a reconnect. |
+| Sync | On a test WebDAV server, we checked recovery after file loss, cancellation and unlinking a computer. When another client recreated the file first, the server rejected the second write. |
+| Reconnection | We tested network loss on Windows 11 and reboots on Windows 11 and Debian 12 with xrdp. RD Gateway tests on Windows Server 2019 covered shared and separate credentials, policy denials, interrupted connections and certificate changes on both the gateway and the target server. |
+| AppImage file transfers | Files copied both ways between CachyOS and Debian 12 with xrdp under X11 and Wayland using nested Weston. Checksums matched. [Test details](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/APPIMAGE.md) (Russian) |
 
-1. **Test APK for arm64-v8a.** Use FreeRDP's Android build and a separate Kotlin UI. Test one session against Windows and xrdp, certificate handling, touch input, the on-screen keyboard, Russian input and text clipboard.
-2. **Shared profiles.** Reuse the Rust data format, encryption and sync logic. Add Nextcloud profile import, RD Gateway and audio. Store passwords locally using Android facilities.
-3. **Phone testing.** Verify Bluetooth keyboard input and resuming a session after switching apps. Start file transfers with explicit selection and saving through the system picker, then evaluate clipboard files and background sync.
+## After 1.0.0
+
+- **File transfers.** Tabs already show progress. We’d like to add speed, completion status and cancellation for each transfer. We’ll also investigate why transfers between Windows RDS and xrdp are noticeably slower in one direction.
+- **Graphics.** Compare input latency and H.264 hardware decoding on Intel, AMD and NVIDIA. [Performance tests](docs/PERFORMANCE.md)
+- **Devices and sign-in.** Test reinserting physical PC/SC tokens, printing through CUPS and microphone input on Windows RDS. Explore direct USB redirection and ticket-based Kerberos sign-in without joining the computer to a domain.
+- **Sync.** Local folders already support encrypted bundles. We’d like to add the same two-way sync available over WebDAV and SFTP, then assess SMB.
+- **Packages.** Continue testing AppImage on clean systems with Windows RDS, Secret Service and a physical token. For Flatpak, first check access to files, passwords and devices. Separate packages for Arch and RHEL are still under discussion.
+
+## Longer term
+
+**SSH and VNC** are planned as separate session types. Today the app uses SSH for SFTP storage. For VNC, we’ll start with display, input and clipboard text. File transfers and other features depend on the VNC server. We don’t have a release date yet.
+
+**Android** will wait until the stable Linux release. We’ll start with an ARM64 prototype to test connections to Windows and xrdp, certificates, touch controls, Russian keyboard input and clipboard text. We plan to reuse the Rust code for profiles, encryption and sync. Later work includes RD Gateway, audio, files and returning to a session after switching apps.
