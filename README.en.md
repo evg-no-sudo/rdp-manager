@@ -1,83 +1,116 @@
 # Linux RDP Manager
 
-[Русский](README.md) · [Roadmap](ROADMAP.en.md) · [Releases](https://github.com/evg-no-sudo/rdp-manager/releases)
+[Русский](README.md) · [Download RC8](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.8) · [All releases](https://github.com/evg-no-sudo/rdp-manager/releases) · [Roadmap](ROADMAP.en.md)
 
-RDP client for Linux built with Rust, GTK4, libadwaita and FreeRDP. Connects to Windows RDP and Linux/xrdp. The project targets Cinnamon, GNOME and KDE Plasma on X11 and Wayland.
+Manage multiple remote desktops on Linux. Connect to Windows over RDP or to Linux servers running xrdp. Keep sessions in tabs or move them between windows without reconnecting.
 
-![Debian XFCE in Linux RDP Manager with the connections sidebar](docs/screenshots/rdp-session.png)
-
-## Features
-
-- **Connection profiles.** SQLite storage, history, search, collapsible folders and sorting by usage or name. Clone profiles or selectively import RDP profiles and groups from Remmina.
-- **Sessions.** Tabs and separate windows, moving tabs back without reconnecting, and a compact fullscreen bar with tabs and a right-click connection list. Reopening a profile replaces its previous tab. The client attempts to reconnect in the same tab after a network interruption.
-- **Display and input.** Automatic resolution when supported by the server, graphics quality presets, and H.264 hardware decoding with a compatible GPU and driver. Keyboard capture can be toggled with the mouse. Right **Ctrl** releases capture and **Ctrl+Shift+F11** toggles fullscreen. [H.264 diagnostics](docs/H264.md)
-- **Gateway and security.** RD Gateway host and HTTPS port per profile. Use the desktop credentials or a separate gateway login and password. Passwords are stored in the local Secret Service. If a certificate changes, the client displays both fingerprints and lets you explicitly accept and remember the replacement.
-- **Legacy servers.** For Windows Server 2003, enable **Advanced Settings → Legacy RDP compatibility** in the connection profile. This disables TLS and NLA for that connection. Use only on trusted networks.
-- **Clipboard and files.** Bidirectional text, files and folders, streaming transfers between RDP sessions, a transfer counter and optional shared-folder redirection. Receiving clipboard files on Linux requires FUSE.
-- **Audio and devices.** Independent playback and microphone switches per profile. Playback defaults to on and microphone forwarding to off. The server must allow audio recording redirection. Optional PC/SC smart card and token forwarding and local CUPS printer redirection.
-- **Profile exchange.** Manual encrypted transfer of selected profiles and groups through a folder, WebDAV/Nextcloud or SFTP. SFTP supports SSH keys and passwords. Passwords remain local. [Profile exchange](docs/TRANSFER.md) · [WebDAV](docs/WEBDAV.md) · [SFTP](docs/SFTP.md)
-- **Interface and updates.** System, light and dark themes, Russian and English UI with system detection and manual selection. Includes What's New and About, automatic and manual update checks, and installation of verified DEB updates with system authorization and an option to restart.
-
-## Screenshots
-
-**Windows 11 in fullscreen mode**
-
-![Windows 11 in fullscreen mode](docs/screenshots/windows-session.png)
-
-**Connection profile settings and profile groups**
-
-![Connection profile settings and profile groups](docs/screenshots/connection-profile.png)
-
-**Fullscreen session with the right-click connection menu**
-
-![Fullscreen session with the right-click connection menu](docs/screenshots/fullscreen-menu.png)
+![Debian XFCE desktop with the connections sidebar](docs/screenshots/rdp-session.png)
 
 ## Installation
 
-**1.0.0-rc.1 is a release candidate.** To update from 0.1.0-63, select **Connections → ⋮ → Update channel → Beta**.
+**1.0.0-rc.8 is available on the Beta channel.** You can now change resolution and scaling during a session.
 
-Download the DEB for your system from [1.0.0-rc.1](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.1). All packages are amd64. Debian 12 bundles compatible GLib, GTK and libadwaita. The release includes signed checksums.
+> **Upgrading from RC7 or earlier?** Close the app and back up `~/.local/share/rdp-manager/` first. If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/rdp-manager/` instead. RC8 upgrades the profile database on first launch. You’ll need the backup to go back to RC7. Update all your computers before syncing the new display settings.
 
-| System | Package |
+Choose the build for your computer. All downloads are for x86-64.
+
+| System | Download |
 | --- | --- |
-| Ubuntu 24.04 / Linux Mint 22.3 | `rdp-manager_1.0.0-rc.1_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / Linux Mint 27 | `rdp-manager_1.0.0-rc.1_ubuntu26.04_amd64.deb` |
-| Debian 12 | `rdp-manager_1.0.0-rc.1_debian12_amd64.deb` |
-| Debian 13 | `rdp-manager_1.0.0-rc.1_debian13_amd64.deb` |
+| Ubuntu 24.04, Linux Mint 22.x | [DEB for Ubuntu 24.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.8/rdp-manager_1.0.0-rc.8_ubuntu24.04_amd64.deb) |
+| Ubuntu 26.04, Linux Mint 27 | [DEB for Ubuntu 26.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.8/rdp-manager_1.0.0-rc.8_ubuntu26.04_amd64.deb) |
+| Debian 12 | [DEB for Debian 12](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.8/rdp-manager_1.0.0-rc.8_debian12_amd64.deb) |
+| Debian 13 | [DEB for Debian 13](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.8/rdp-manager_1.0.0-rc.8_debian13_amd64.deb) |
+| Other distributions | [AppImage](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.8/rdp-manager_1.0.0-rc.8_x86_64.AppImage) · [SHA-256](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.8/rdp-manager_1.0.0-rc.8_x86_64.AppImage.sha256) |
 
-For Mint 22.3 or Ubuntu 24.04, run from the download directory
+**DEB.** Open a terminal in your download directory. This example uses Mint 22.x or Ubuntu 24.04. For other systems, substitute the name of the package you downloaded.
 
 ```sh
-sudo apt install ./rdp-manager_1.0.0-rc.1_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_1.0.0-rc.8_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
-### AppImage (x86-64)
-
-If you use AppImage 0.1.0-61 or earlier, replace the file manually. Starting with 0.1.0-62, you can install future updates from the app.
-
-Starting with build 0.1.0-63, open **Connections → ⋮ → Update channel**. **Stable** (default) offers stable releases only. **Beta** also includes betas and release candidates. Both automatic and manual checks use this setting. Switching channels does not downgrade the installed version.
-
-Download the AppImage and its SHA-256 file from the [release page](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.1). Run from the download directory:
+**AppImage.** Save the image and its SHA-256 file in the same directory, then run these commands there.
 
 ```sh
-sha256sum -c rdp-manager_1.0.0-rc.1_x86_64.AppImage.sha256
-chmod +x rdp-manager_1.0.0-rc.1_x86_64.AppImage
-./rdp-manager_1.0.0-rc.1_x86_64.AppImage
+sha256sum -c rdp-manager_1.0.0-rc.8_x86_64.AppImage.sha256 &&
+chmod +x rdp-manager_1.0.0-rc.8_x86_64.AppImage &&
+./rdp-manager_1.0.0-rc.8_x86_64.AppImage
 ```
 
-Bidirectional RDP file clipboard transfers were verified with Debian 12 xrdp and the AppImage running on CachyOS under X11 and Wayland. If FUSE mounting is unavailable, use `--appimage-extract-and-run` to start the application. Incoming RDP file clipboard transfers still require FUSE. See the [compatibility and build guide](docs/APPIMAGE.md) (Russian).
+If FUSE is unavailable, add `--appimage-extract-and-run` to the launch command. Receiving files through the RDP clipboard still requires FUSE. [AppImage compatibility tests](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/APPIMAGE.md) (Russian)
 
-## Build
+## Your first connection
 
-Development requires Rust/Cargo, pkg-config and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib. Password storage requires a Secret Service provider in the user's session.
+1. Select **New Connection**, enter the server address and username, and save the profile.
+2. Click **▶** next to the server name to connect. Click the name itself to edit the profile.
+3. Already using Remmina? Open **⋮ → Import and export → Import from Remmina** to bring over selected profiles and their groups.
+
+Search the sidebar, organize profiles in folders or sort them by name or frequency of use. Open **⋮** next to a profile to clone or delete it.
+
+![Connection profile and server groups](docs/screenshots/connection-profile.png)
+
+## Working with sessions
+
+| Action | How |
+| --- | --- |
+| Enter or leave fullscreen | Press **Ctrl+Shift+F11** |
+| Return keyboard control to your computer | Press **Right Ctrl** or turn off keyboard capture in the toolbar |
+| Connect to another server in fullscreen | Right-click an empty area of the top bar |
+| Change resolution or scaling for this tab | Open **☰ → Session display** |
+| Save display settings for future connections | Open **Display and graphics** in the profile |
+
+By default, the remote resolution follows the window size and the remote interface follows your monitor’s scale. For a fixed desktop, choose one of 11 presets up to 4K, match the current monitor or enter custom dimensions. Fit the desktop to the window, scroll at actual size (1:1) or stretch it to fill the window.
+
+You can set remote interface scaling separately from 100% to 200%. Changing resolution or scaling without reconnecting requires server support.
+
+![Windows 11 in fullscreen](docs/screenshots/windows-session.png)
+
+If the network drops, the client tries to reconnect in the same tab. Opening the same profile again replaces its previous tab.
+
+![Right-click connection menu in fullscreen](docs/screenshots/fullscreen-menu.png)
+
+## Syncing and sharing profiles
+
+**To keep several computers in sync**, open **⋮ → Sync**. Choose Nextcloud / WebDAV or SFTP / SSH. Use the same folder and master password on each computer. For Nextcloud, enter your server address and connect to browse or create a folder. SFTP supports passwords and SSH keys.
+
+Run sync manually or enable it once at startup. If you edit a profile on two computers, you can choose which version to keep. If the server file goes missing, run sync manually on the computer with the most up-to-date profiles. The client backs up the database before recreating the file. [Setup and recovery](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/SYNC.md) (Russian)
+
+**To share a few profiles once**, open **⋮ → Import and export** and create an encrypted bundle. Save it to a [folder](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/TRANSFER.md), [WebDAV](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/WEBDAV.md) or [SFTP](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/SFTP.md).
+
+Saved RDP and gateway passwords stay in your computer’s Secret Service. Sync files and exported bundles exclude them.
+
+## Files, audio and devices
+
+- Copy text, files and folders in either direction, including between sessions. The tab shows transfer progress. If xrdp rejects nested folders, send an archive or set up a shared folder in the profile.
+- Audio playback is on by default. Microphone forwarding is off and requires the server to allow recording over RDP.
+- Open **Audio and devices** to forward PC/SC smart cards and tokens or local CUPS printers.
+
+## Gateways and older servers
+
+Set the RD Gateway address and HTTPS port in the profile. You can use the desktop credentials or a separate gateway login and password. If a certificate changes, the client shows both fingerprints. Verify the new fingerprint with your administrator before accepting it.
+
+For Windows Server 2003, enable **Compatibility → Legacy RDP compatibility** in the profile. This disables TLS and NLA. Use it only for the affected profile on a trusted network.
+
+## Settings and updates
+
+The app follows the system language and theme. Open **⋮ → Settings** to choose English or Russian and a light or dark theme.
+
+Open **⋮ → Settings → Update channel**. **Stable** is the default. Choose **Beta** to receive test builds and release candidates as well. Changing channels does not downgrade your installed version. In 0.1.0-63 and RC1, the channel selector is directly in the **⋮** menu.
+
+The client checks at startup or when you select **Check for Updates** in **About**. Before installing, it verifies the signature on the checksum list and checks the downloaded file. DEB updates request authorization through Polkit. Replace AppImage versions 0.1.0-61 and earlier manually.
+
+## Building from source
+
+The client is written in Rust. It uses GTK4 and libadwaita for the interface and FreeRDP for connections.
+
+To build RC8, [use the v1.0.0-rc.8 tag](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.8). You’ll need Rust and Cargo, pkg-config, and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib.
 
 ```sh
 cargo build --locked
 cargo test --locked
 ```
 
-Build the engine with H.264, FUSE and PulseAudio, run the app and build the DEB (requires `dpkg-dev`):
+To build FreeRDP with H.264, FUSE and PulseAudio, run the app and create a DEB, use the commands below. Packaging requires `dpkg-dev`. The package appears in `target/dist/`.
 
 ```sh
 sh scripts/build-h264.sh
@@ -85,13 +118,10 @@ sh scripts/run-h264.sh
 sh scripts/build-deb.sh
 ```
 
-In-app installation requires the release assets `SHA256SUMS` and `SHA256SUMS.sig`. Generate them with `RDP_RELEASE_SIGNING_KEY=/path/to/key sh scripts/sign-release.sh VERSION target/dist`. Keep the private key outside the repository. The app verifies the signature with its embedded public key and hands the verified DEB to APT through Polkit.
+<details>
+<summary>Building the Debian 12 package</summary>
 
-The package and SHA-256 file appear in `target/dist/`. The default profile database is `${XDG_DATA_HOME:-$HOME/.local/share}/rdp-manager/profiles.sqlite3`. See [testing](docs/TESTING.md) and the [roadmap](ROADMAP.en.md).
-
-### Debian 12 build
-
-In a Debian 12 build container, install the FreeRDP and application build dependencies, Meson ≥ 1.2, Python's `packaging` module, Ninja, gettext, `libdrm-dev`, and `patchelf`. The runtime script installs libraries into a private directory inside the container.
+In a Debian 12 container, also install Meson ≥ 1.2, the Python `packaging` module, Ninja, gettext, `libdrm-dev` and `patchelf`. The package bundles its own versions of GLib, GTK and libadwaita.
 
 ```sh
 sh scripts/build-debian12-runtime.sh
@@ -99,8 +129,6 @@ sh scripts/build-h264.sh
 RDP_MANAGER_PRIVATE_GTK=1 sh scripts/build-deb.sh
 ```
 
-The `*_debian12_amd64.deb` package bundles GLib, GTK and libadwaita in the application's directory. Debian 12 supplies the remaining libraries.
+</details>
 
-## License
-
-[Apache-2.0](LICENSE)
+[Testing](docs/TESTING.md) · [H.264 diagnostics](docs/H264.md) · [Signing and publishing](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/RELEASE.md) · [Apache 2.0 license](LICENSE)
