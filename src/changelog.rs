@@ -27,6 +27,7 @@ pub fn show(parent: &adw::ApplicationWindow, _: Rc<State>) {
             .build(),
     );
     for (number, changes) in [
+        (tr!("В разработке","Unreleased"),tr!("В профиле сокращены названия режимов графики, разрешения и раскладки. Наведите указатель на строку, чтобы увидеть полное описание.", "Graphics, resolution and keyboard layout options now have shorter labels. Hover over a row to see the full description.")),
         ("1.0.0-rc.7",tr!("Если файл синхронизации исчез, его можно создать заново из локальных подключений после резервного копирования или выбрать другую папку. Добавлен сброс синхронизации на этом ПК.", "If the sync file is missing, recreate it from local profiles after a backup or choose another folder. You can now reset sync on this computer.")),
         ("1.0.0-rc.6",tr!("Синхронизация WebDAV и SFTP связывает точные совпадения с разными UUID и пропускает лишние облачные копии. Уже существующие локальные дубли не удаляются.", "WebDAV and SFTP sync links exact matches with different IDs and skips redundant cloud copies. Existing local duplicates are preserved.")),
         ("1.0.0-rc.5",tr!("Тестовый выпуск для проверки обновления с RC4. Новых функций нет.", "Test release for verifying updates from RC4. No new features.")),

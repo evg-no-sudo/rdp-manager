@@ -519,34 +519,68 @@ fn edit_draft(
     if options.legacy_rdp && clone_source.is_none() {
         compatibility.set_expanded(true);
     }
-    let combo = |title: &str, items: &[&str], selected: u32| {
-        adw::ComboRow::builder()
+    let combo = |title: &str, items: &[(&str, &'static str)], selected: u32| {
+        let (labels, descriptions): (Vec<_>, Vec<_>) = items.iter().copied().unzip();
+        let row = adw::ComboRow::builder()
             .title(title)
-            .model(&gtk::StringList::new(items))
+            .model(&gtk::StringList::new(&labels))
             .selected(selected)
-            .build()
+            .build();
+        let update_hint = move |row: &adw::ComboRow| {
+            row.set_tooltip_text(descriptions.get(row.selected() as usize).copied());
+        };
+        update_hint(&row);
+        row.connect_selected_notify(update_hint);
+        row
     };
     let keyboard_layout = combo(
         tr!("Раскладка RDP", "RDP Keyboard Layout"),
         &[
-            tr!("Русская (ЙЦУКЕН)", "Russian (ЙЦУКЕН)"),
-            tr!("Английская (US)", "English (US)"),
+            (
+                tr!("Русская", "Russian"),
+                tr!("Русская (ЙЦУКЕН)", "Russian (ЙЦУКЕН)"),
+            ),
+            (
+                tr!("Английская (US)", "English (US)"),
+                tr!("Английская (США, QWERTY)", "English (US, QWERTY)"),
+            ),
         ],
         u32::from(options.keyboard_layout != 0x419),
     );
     let quality = combo(
         tr!("Графика", "Graphics"),
         &[
-            tr!("Авто: скорость и качество", "Automatic: speed and quality"),
-            tr!("Приоритет чёткости", "Prioritize sharpness"),
-            tr!(
-                "H.264 без GPU (совместимость)",
-                "H.264 without GPU (compatibility)"
+            (
+                tr!("Авто", "Auto"),
+                tr!(
+                    "Автоматический баланс скорости и качества",
+                    "Automatic balance of speed and quality"
+                ),
             ),
-            tr!("Точная передача (без потерь)", "Lossless"),
-            tr!(
-                "AVC444: скорость и чёткий текст",
-                "AVC444: fast with sharp text"
+            (
+                tr!("Чёткость", "Sharpness"),
+                tr!("Приоритет чёткости", "Prioritize sharpness"),
+            ),
+            (
+                tr!("H.264 без GPU", "H.264 (CPU)"),
+                tr!(
+                    "H.264 без GPU (совместимость)",
+                    "H.264 without GPU (compatibility)"
+                ),
+            ),
+            (
+                tr!("Без потерь", "Lossless"),
+                tr!(
+                    "Точная передача изображения без потерь",
+                    "Lossless image transmission"
+                ),
+            ),
+            (
+                "AVC444",
+                tr!(
+                    "AVC444 — скорость и чёткий текст",
+                    "AVC444 — fast with sharp text"
+                ),
             ),
         ],
         options.quality,
@@ -554,13 +588,34 @@ fn edit_draft(
     let resolution = combo(
         tr!("Разрешение", "Resolution"),
         &[
-            tr!(
-                "Автоматически — по размеру окна",
-                "Automatic — match window size"
+            (
+                tr!("По размеру окна", "Fit window"),
+                tr!(
+                    "Автоматически — по размеру окна",
+                    "Automatic — match window size"
+                ),
             ),
-            "1280 × 720",
-            "1600 × 900",
-            "1920 × 1080",
+            (
+                "1280 × 720",
+                tr!(
+                    "Фиксированное разрешение 1280 × 720",
+                    "Fixed resolution 1280 × 720"
+                ),
+            ),
+            (
+                "1600 × 900",
+                tr!(
+                    "Фиксированное разрешение 1600 × 900",
+                    "Fixed resolution 1600 × 900"
+                ),
+            ),
+            (
+                "1920 × 1080",
+                tr!(
+                    "Фиксированное разрешение 1920 × 1080",
+                    "Fixed resolution 1920 × 1080"
+                ),
+            ),
         ],
         options.resolution,
     );
