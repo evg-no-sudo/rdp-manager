@@ -1,27 +1,35 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC8](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.8)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC9](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.9)
 
-We’re preparing Linux RDP Manager 1.0.0. With RC8, we’re focusing on how remote desktops look across different displays and what happens to saved profiles during upgrades and sync.
+RC9 is available on **Beta**. We’re collecting feedback and fixing critical issues until December 24, 2026. We’ll then decide whether 1.0.0 is ready for Stable. There’s no release date yet.
 
 ## Before 1.0.0
 
-- [ ] **4K on Windows and xrdp.** Our test server received a 3840 × 2160 request at 200% scaling, but it draws a 640 × 480 frame. We still need to check text clarity, pointer accuracy and scrolling at actual size on a full 4K desktop.
-- [ ] **Two monitors with different scale factors.** Move a window between displays, enter fullscreen and switch back. Check 125%, 150%, 175% and 200% under X11 and Wayland. A manual scale should stay put. Automatic scaling should follow the monitor.
-- [ ] **Sync across two computers.** Test simultaneous edits, deletions and reconnecting after file recovery on Nextcloud, another WebDAV server and SFTP. Check that sync doesn’t duplicate profiles or silently bring back deleted connections.
-- [ ] **Upgrading from the previous release.** Repeat in-app updates for all four DEB builds and for AppImage with and without FUSE. Check profiles, folders, history and access to saved passwords after restart.
-- [ ] **Everyday use.** Test Cinnamon, GNOME and KDE Plasma. Switch tabs with keyboard capture on, copy files between sessions and reconnect both directly and through RD Gateway.
+- [ ] Review new GitHub reports and retest issues we can reproduce on RC9.
+- [ ] Check Num Lock on Windows after signing in, reconnecting and switching tabs.
+- [ ] Check actual Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
+- [ ] Test the in-app update from RC8 to the published RC9 and confirm that Stable skips it.
+- [ ] Repeat everyday tasks on Cinnamon, GNOME and KDE Plasma, including keyboard capture, file transfers between tabs and reconnecting through RD Gateway.
 
-## What we’ve verified
+## What we tested in RC9
 
 | Test | Result |
 | --- | --- |
-| RC7 to RC8 | AppImage upgraded the test database. Automatic resolution and all three existing presets were preserved. |
-| Update channels | RC7 offers RC8 on Beta and skips it on Stable. |
-| Session display | We tested GTK controls and scrolling under X11 and Wayland. The test server received new dimensions and scale from the active tab without a reconnect. |
+| Sync | On Nextcloud and WsgiDAV we interrupted an upload and dropped replies at three stages of a write. In all eight cases, both clients agreed after retrying, with no duplicates. We also tested SFTP sync. |
+| Shared folders | Files copied both ways on Debian 12 and 13 with xrdp 0.9 and 0.10, including after signing in again. On Ubuntu 26.04 the server detected the drive but lacked FUSE support to mount it. |
+| Display | Windows 11 and xrdp delivered 3840 × 2160 frames. With two virtual monitors, Sway 1.7 and 1.11 produced matching desktop sizes at 125%, 150%, 175% and 200%. |
+| Num Lock | We tested sign-in and focus changes on X11 with two xrdp versions. All ten consecutive toggles worked on Wayland. |
+| Upgrading from RC8 | All four DEB builds retained profiles, history, the Beta channel and access to a test password after an APT upgrade. We tested the AppImage update locally and restarted it with and without FUSE. |
+| Load | We ran 20 rounds of 15 simultaneous sessions. Windows ended the first long session after 74 minutes. With mouse activity, Windows and Debian ran for 2 h 33 min until we stopped the test. All 31 files returned with matching checksums. |
+
+## Earlier tests
+
+| Test | Result |
+| --- | --- |
 | Sync | On a test WebDAV server, we checked recovery after file loss, cancellation and unlinking a computer. When another client recreated the file first, the server rejected the second write. |
 | Reconnection | We tested network loss on Windows 11 and reboots on Windows 11 and Debian 12 with xrdp. RD Gateway tests on Windows Server 2019 covered shared and separate credentials, policy denials, interrupted connections and certificate changes on both the gateway and the target server. |
-| AppImage file transfers | Files copied both ways between CachyOS and Debian 12 with xrdp under X11 and Wayland using nested Weston. Checksums matched. [Test details](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.8/docs/APPIMAGE.md) (Russian) |
+| AppImage file transfers | Files copied both ways between CachyOS and Debian 12 with xrdp under X11 and Wayland using nested Weston. Checksums matched. [Test details](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.9/docs/APPIMAGE.md) (Russian) |
 
 ## After 1.0.0
 
