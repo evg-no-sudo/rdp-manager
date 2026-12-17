@@ -226,186 +226,235 @@ fn clipboard_has_text(clipboard: &gdk::Clipboard) -> bool {
             .any(|mime| formats.contain_mime_type(mime))
 }
 const REMOTE_FILES_MIME: &str = "application/x-rdp-manager-remote-files";
+const FILE_TYPES: [&str; 3] = [
+    "x-special/gnome-copied-files",
+    "x-special/mate-copied-files",
+    "text/uri-list",
+];
+
 #[derive(Clone)]
 struct FileRelay {
-    provider: Rc<RefCell<Option<gdk::ContentProvider>>>,
+    generation: Rc<Cell<u64>>,
+    remote_generation: Rc<Cell<u64>>,
+    offered: Rc<Cell<bool>>,
     status: glib::WeakRef<gtk::Label>,
     marker: String,
     sender: std::sync::Weak<rdp::Control>,
+    expected: Rc<RefCell<Option<String>>>,
 }
 
 impl FileRelay {
-    fn offer(&self, clipboard: &gdk::Clipboard, picture: &gtk::Picture) {
-        let formats = clipboard.formats();
-        if !picture.has_focus()
-            || !picture.is_sensitive()
-            || !formats.contain_mime_type(REMOTE_FILES_MIME)
-            || formats.contain_mime_type(&self.marker)
-        {
-            return;
-        }
-        let Some(provider) = clipboard.content() else {
-            return;
-        };
-        if self.provider.borrow().as_ref() == Some(&provider) {
-            return;
-        }
-        self.provider.replace(Some(provider.clone()));
-        let clipboard = clipboard.clone();
-        let relay = self.clone();
-        glib::MainContext::default().spawn_local(async move {
-            let prepared = async {
-                let value = clipboard
-                    .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
-                    .await
-                    .map_err(|_| tr!("Не удалось прочитать список файлов.", "Could not read the file list."))?;
-                let files = value
-                    .get::<gdk::FileList>()
-                    .map_err(|_| tr!("Не удалось прочитать список файлов.", "Could not read the file list."))?;
-                let paths: Option<Vec<_>> = files.files().iter().map(|file| file.path()).collect();
-                let paths = paths.ok_or(tr!("Исходные файлы недоступны.", "The source files are unavailable."))?;
-                if clipboard.content().as_ref() != Some(&provider) {
-                    return Err(tr!("Буфер обмена изменился.", "The clipboard changed."));
-                }
-                gtk::gio::spawn_blocking(move || clipboard_files::snapshot(&paths))
-                    .await
-                    .map_err(|_| tr!("Не удалось прочитать список файлов.", "Could not read the file list."))?
+    fn invalidate(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if self.offered.replace(false) {
+            if let Some(ctrl) = self.sender.upgrade() {
+                ctrl.clipboard_text(String::new());
             }
+        }
+    }
+
+    fn clear_remote(&self, clipboard: &gdk::Clipboard) {
+        self.remote_generation
+            .set(self.remote_generation.get().wrapping_add(1));
+        if clipboard.content().is_some() && clipboard.formats().contain_mime_type(&self.marker) {
+            let _ = clipboard.set_content(None::<&gdk::ContentProvider>);
+        }
+    }
+
+    fn publish(&self, clipboard: &gdk::Clipboard, paths: String) {
+        let generation = self.generation.get();
+        let remote_generation = self.remote_generation.get();
+        let relay = self.clone();
+        let clipboard = clipboard.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let prepared = gtk::gio::spawn_blocking(move || {
+                let files: Vec<_> = paths.lines().map(gtk::gio::File::for_path).collect();
+                let mut uri_list = String::new();
+                let mut copied_files = String::from("copy");
+                for file in &files {
+                    let uri = file.uri();
+                    uri_list.push_str(&uri);
+                    uri_list.push_str("\r\n");
+                    copied_files.push('\n');
+                    copied_files.push_str(&uri);
+                }
+                (files, uri_list, copied_files)
+            })
             .await;
-            if relay.provider.borrow().as_ref() != Some(&provider) {
+            if generation != relay.generation.get()
+                || remote_generation != relay.remote_generation.get()
+                || !relay
+                    .sender
+                    .upgrade()
+                    .is_some_and(|ctrl| !ctrl.is_stopped())
+            {
                 return;
             }
-            if let Some(sender) = relay.sender.upgrade().filter(|sender| !sender.is_stopped()) {
+            let Ok((files, uri_list, copied_files)) = prepared else {
                 if let Some(status) = relay.status.upgrade() {
-                    if clipboard.content().as_ref() != Some(&provider) {
-                        message(
-                            &status,
-                            tr!("Копирование отменено: буфер обмена изменился.", "Copy cancelled because the clipboard changed."),
-                            false,
-                        );
-                    } else {
-                        match prepared {
-                            Ok(entries) => {
-                                sender.clipboard_files(entries);
-                                message(
-                                    &status,
-                                    tr!("Файлы в буфере. Нажмите Ctrl+V для передачи.", "Files are on the clipboard. Press Ctrl+V to transfer them."),
-                                    true,
-                                );
-                                return;
-                            }
-                            Err(error) => message(&status, error, false),
-                        }
-                    }
+                    message(&status, clipboard_files::read_error(), false);
+                }
+                return;
+            };
+            let copied_files = glib::Bytes::from_owned(copied_files);
+            let provider = gdk::ContentProvider::new_union(&[
+                gdk::ContentProvider::for_value(&gdk::FileList::from_array(&files).to_value()),
+                gdk::ContentProvider::for_bytes(
+                    "text/uri-list",
+                    &glib::Bytes::from_owned(uri_list),
+                ),
+                gdk::ContentProvider::for_bytes("x-special/gnome-copied-files", &copied_files),
+                gdk::ContentProvider::for_bytes("x-special/mate-copied-files", &copied_files),
+                gdk::ContentProvider::for_bytes(REMOTE_FILES_MIME, &glib::Bytes::from_static(b"")),
+                gdk::ContentProvider::for_bytes(&relay.marker, &glib::Bytes::from_static(b"")),
+            ]);
+
+            if clipboard.set_content(Some(&provider)).is_err() {
+                if let Some(status) = relay.status.upgrade() {
+                    message(&status, clipboard_files::read_error(), false);
                 }
             }
-            relay.provider.replace(None);
         });
+    }
+
+    fn offer(&self, clipboard: &gdk::Clipboard, picture: &gtk::Picture, include_text: bool) {
+        let formats = clipboard.formats();
+        if formats.contain_mime_type(&self.marker) {
+            return;
+        }
+        let stream = FILE_TYPES
+            .iter()
+            .any(|mime| formats.contain_mime_type(mime));
+        let generation = self.generation.get();
+        let relay = self.clone();
+        if stream || formats.contains_type(gdk::FileList::static_type()) {
+            if self.offered.get() {
+                return;
+            }
+            // Publish only to the focused destination. A focus change alone does
+            // not invalidate an ongoing transfer in another tab.
+            if !picture.has_focus() || !picture.is_sensitive() || !picture.is_mapped() {
+                return;
+            }
+            self.offered.set(true);
+            let clipboard = clipboard.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let result = relay.prepare(&clipboard, stream, generation).await;
+                if relay.generation.get() != generation {
+                    return;
+                }
+                if let (Some(ctrl), Some(status)) = (
+                    relay.sender.upgrade().filter(|c| !c.is_stopped()),
+                    relay.status.upgrade(),
+                ) {
+                    match result {
+                        Ok(items) => {
+                            status.set_visible(false);
+                            ctrl.clipboard_files(items);
+                        }
+                        Err(error) => message(&status, error, false),
+                    }
+                }
+            });
+        } else if include_text && clipboard_has_text(clipboard) {
+            clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |result| {
+                let Ok(Some(text)) = result else { return };
+                if generation != relay.generation.get() {
+                    return;
+                }
+                let text = text.to_string();
+                if relay.expected.borrow_mut().take().as_ref() == Some(&text) {
+                    return;
+                }
+                if let Some(ctrl) = relay.sender.upgrade() {
+                    ctrl.clipboard_text(text);
+                }
+            });
+        }
+    }
+
+    async fn prepare(
+        &self,
+        clipboard: &gdk::Clipboard,
+        stream: bool,
+        generation: u64,
+    ) -> Result<Vec<clipboard_files::Entry>, &'static str> {
+        use clipboard_files::{
+            limit_error, path_error, read_error, snapshot, MAX_ENTRIES, MAX_PATH_BYTES,
+        };
+        if stream {
+            let (input, _) = clipboard
+                .read_future(&FILE_TYPES, glib::Priority::DEFAULT)
+                .await
+                .map_err(|_| read_error())?;
+            let mut bytes = Vec::new();
+            loop {
+                let chunk = input
+                    .read_bytes_future(65536, glib::Priority::DEFAULT)
+                    .await
+                    .map_err(|_| read_error())?;
+                if generation != self.generation.get() {
+                    return Err(read_error());
+                }
+                if chunk.is_empty() {
+                    break;
+                }
+                if chunk.len() > MAX_PATH_BYTES - bytes.len() {
+                    return Err(path_error());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            gtk::gio::spawn_blocking(move || {
+                let uris = std::str::from_utf8(&bytes).map_err(|_| read_error())?;
+                let mut paths = Vec::new();
+                for (i, line) in uris.lines().enumerate() {
+                    if line.is_empty()
+                        || line.starts_with('#')
+                        || (i == 0 && matches!(line, "copy" | "cut"))
+                    {
+                        continue;
+                    }
+                    if paths.len() == MAX_ENTRIES {
+                        return Err(limit_error());
+                    }
+                    if !(line.starts_with("file:///") || line.starts_with("file://localhost/"))
+                        || line.contains('\0')
+                    {
+                        return Err(read_error());
+                    }
+                    paths.push(
+                        gtk::gio::File::for_uri(line)
+                            .path()
+                            .ok_or_else(read_error)?,
+                    );
+                }
+                snapshot(&paths)
+            })
+            .await
+            .map_err(|_| read_error())?
+        } else {
+            let value = clipboard
+                .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                .await
+                .map_err(|_| read_error())?;
+            let files = value
+                .get::<gdk::FileList>()
+                .map_err(|_| read_error())?
+                .files();
+            if files.len() > MAX_ENTRIES {
+                return Err(limit_error());
+            }
+            let paths = files
+                .iter()
+                .map(|f| f.path().ok_or_else(read_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            gtk::gio::spawn_blocking(move || snapshot(&paths))
+                .await
+                .map_err(|_| read_error())?
+        }
     }
 }
 
-fn offer_clipboard(
-    clipboard: &gdk::Clipboard,
-    sender: std::sync::Weak<rdp::Control>,
-    expected: Rc<RefCell<Option<String>>>,
-) {
-    if clipboard.formats().contain_mime_type(REMOTE_FILES_MIME) {
-        return;
-    }
-    if clipboard
-        .formats()
-        .contains_type(gdk::FileList::static_type())
-    {
-        clipboard.read_value_async(
-            gdk::FileList::static_type(),
-            glib::Priority::DEFAULT,
-            None::<&gtk::gio::Cancellable>,
-            move |result| {
-                let Ok(value) = result else {
-                    return;
-                };
-                let Ok(files) = value.get::<gdk::FileList>() else {
-                    return;
-                };
-                let paths: Option<Vec<_>> = files.files().iter().map(|file| file.path()).collect();
-                let Some(paths) = paths else {
-                    return;
-                };
-                glib::MainContext::default().spawn_local(async move {
-                    if let Ok(Ok(entries)) =
-                        gtk::gio::spawn_blocking(move || clipboard_files::snapshot(&paths)).await
-                    {
-                        if let Some(sender) = sender.upgrade() {
-                            sender.clipboard_files(entries);
-                        }
-                    }
-                });
-            },
-        );
-    } else if [
-        "x-special/gnome-copied-files",
-        "x-special/mate-copied-files",
-        "text/uri-list",
-    ]
-    .iter()
-    .any(|mime| clipboard.formats().contain_mime_type(mime))
-    {
-        clipboard.read_async(
-            &[
-                "x-special/gnome-copied-files",
-                "x-special/mate-copied-files",
-                "text/uri-list",
-            ],
-            glib::Priority::DEFAULT,
-            None::<&gtk::gio::Cancellable>,
-            move |result| {
-                let Ok((stream, _)) = result else {
-                    return;
-                };
-                glib::MainContext::default().spawn_local(async move {
-                    let Ok(bytes) = stream
-                        .read_bytes_future(1024 * 1024, glib::Priority::DEFAULT)
-                        .await
-                    else {
-                        return;
-                    };
-                    let Ok(text) = std::str::from_utf8(bytes.as_ref()) else {
-                        return;
-                    };
-                    let paths: Vec<_> = text
-                        .lines()
-                        .filter(|line| line.starts_with("file://"))
-                        .filter_map(|line| gtk::gio::File::for_uri(line).path())
-                        .collect();
-                    if paths.is_empty() {
-                        return;
-                    }
-                    if let Ok(Ok(entries)) =
-                        gtk::gio::spawn_blocking(move || clipboard_files::snapshot(&paths)).await
-                    {
-                        if let Some(sender) = sender.upgrade() {
-                            sender.clipboard_files(entries);
-                        }
-                    }
-                });
-            },
-        );
-    } else if clipboard_has_text(clipboard) {
-        clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |result| {
-            let Ok(Some(text)) = result else {
-                return;
-            };
-            let text = text.to_string();
-            if expected.borrow().as_ref() == Some(&text) {
-                return;
-            }
-            expected.borrow_mut().take();
-            if let Some(sender) = sender.upgrade() {
-                sender.clipboard_text(text);
-            }
-        });
-    }
-}
 async fn connect_saved(
     parent: &adw::ApplicationWindow,
     tabs: &adw::TabView,
@@ -884,36 +933,48 @@ fn open(
     let weak_sender = std::sync::Arc::downgrade(&control);
     let source_marker = format!("{REMOTE_FILES_MIME}-{}", glib::uuid_string_random());
     let relay = FileRelay {
-        provider: Rc::new(RefCell::new(None)),
-        status: status.downgrade(),
-        marker: source_marker.clone(),
+        generation: Rc::new(Cell::new(0)),
+        remote_generation: Rc::new(Cell::new(0)),
+        offered: Rc::new(Cell::new(false)),
         sender: weak_sender.clone(),
+        marker: source_marker.clone(),
+        status: status.downgrade(),
+        expected: expected_remote_text.clone(),
     };
-    let relay_on_change = relay.clone();
-    let expected_on_change = expected_remote_text.clone();
-    let picture_on_change = picture.downgrade();
-    let sender_on_change = weak_sender.clone();
+    let changed = relay.clone();
+    let view = picture.downgrade();
     let clipboard_handler = clipboard.connect_changed(move |clipboard| {
-        if clipboard.formats().contain_mime_type(REMOTE_FILES_MIME) {
-            if let Some(picture) = picture_on_change.upgrade() {
-                relay_on_change.offer(clipboard, &picture);
-            }
-        } else {
-            relay_on_change.provider.replace(None);
-            offer_clipboard(
-                clipboard,
-                sender_on_change.clone(),
-                expected_on_change.clone(),
+        changed.invalidate();
+        if let Some(pic) = view.upgrade() {
+            changed.offer(clipboard, &pic, true);
+        }
+    });
+    let focus = relay.clone();
+    let clipboard_on_focus = clipboard.clone();
+    picture
+        .connect_has_focus_notify(move |picture| focus.offer(&clipboard_on_focus, picture, false));
+    let cancel_transfer = gtk::Button::with_label(tr!("Отменить передачу", "Cancel transfer"));
+    cancel_transfer.set_visible(false);
+    toolbar.insert_child_after(&cancel_transfer, Some(&status));
+    let cancel = relay.clone();
+    cancel_transfer.connect_clicked(move |button| {
+        cancel.invalidate();
+        cancel.offered.set(true);
+        button.set_visible(false);
+        if let Some(label) = cancel.status.upgrade() {
+            message(
+                &label,
+                tr!("Передача отменена", "Transfer cancelled"),
+                false,
             );
         }
     });
-    let clipboard_on_focus = clipboard.clone();
-    picture.connect_has_focus_notify(move |picture| {
-        relay.offer(&clipboard_on_focus, picture);
-    });
+    let cancel_transfer = cancel_transfer.downgrade();
     let clipboard_on_close = clipboard.clone();
     let clipboard_handler = RefCell::new(Some(clipboard_handler));
+    let closing = relay.clone();
     root.connect_destroy(move |_| {
+        closing.clear_remote(&clipboard_on_close);
         if let Some(handler) = clipboard_handler.borrow_mut().take() {
             clipboard_on_close.disconnect(handler);
         }
@@ -1005,10 +1066,9 @@ fn open(
     let weak_cad = cad.downgrade();
     let weak_capture = capture.downgrade();
     let weak_page = page.downgrade();
-    let mut remote_file_provider = None::<gdk::ContentProvider>;
+
     let session_clipboard = clipboard.clone();
-    let clipboard_sender = std::sync::Arc::downgrade(&control);
-    let expected_on_connect = expected_remote_text.clone();
+
     let rejected_certificate_change = Rc::new(Cell::new(None));
     let frame_control = control.clone();
     let trace_graphics = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
@@ -1096,6 +1156,14 @@ fn open(
             last_clipboard_sample.set(std::time::Instant::now());
             let current = control.clipboard_progress();
             let previous = std::mem::replace(&mut clipboard_progress, current);
+            if let Some(btn) = cancel_transfer.upgrade() {
+                btn.set_visible(
+                    current.started
+                        && !current.failed
+                        && !current.complete()
+                        && picture.is_sensitive(),
+                );
+            }
             if let Some(page) = weak_page.upgrade() {
                 if !current.started || current.total == 0 || !picture.is_sensitive() {
                     transfer_started = None;
@@ -1127,14 +1195,17 @@ fn open(
                             tr!("Ошибка передачи файлов", "File transfer failed"),
                         );
                     } else {
-                        let percent = (100.0 * current.sent as f64 / current.total as f64) as u32;
+                        let percent = ((100u128 * u128::from(current.sent))
+                            / u128::from(current.total))
+                            as u32;
                         let sent = current.sent as f64 / 1_048_576.0;
                         let total = current.total as f64 / 1_048_576.0;
                         let elapsed = transfer_started
                             .map_or(0.25, |start| start.elapsed().as_secs_f64().max(0.25));
+                        let count = current.count;
                         let detail = tr_format!(
-                            "Передача файлов: {sent:.1} из {total:.1} МиБ · {:.1} МиБ/с",
-                            "File transfer: {sent:.1} of {total:.1} MiB · {:.1} MiB/s",
+                            "Объектов: {count} · {percent}% · {sent:.2} из {total:.2} МиБ · {:.2} МиБ/с",
+                            "{count} items · {percent}% · {sent:.2} of {total:.2} MiB · {:.2} MiB/s",
                             sent / elapsed
                         );
                         tab_transfer.show(&page, Some((percent.clamp(1, 99), false)), &detail);
@@ -1145,6 +1216,10 @@ fn open(
         while let Ok(event) = events.try_recv() {
             match event {
                 Event::Reconnecting { attempt, total } => {
+                    relay.invalidate();
+                    relay.clear_remote(&session_clipboard);
+                    // Wait for a clipboard change before offering files to a new transport.
+                    relay.offered.set(true);
                     picture.set_paintable(None::<&gdk::Paintable>);
                     picture.set_sensitive(false);
                     cad.set_sensitive(false);
@@ -1187,9 +1262,7 @@ fn open(
                             rdp_input::sync_locks(&picture, &control);
                         }
                     });
-                    let sender = clipboard_sender.clone();
-                    let expected = expected_on_connect.clone();
-                    offer_clipboard(&session_clipboard, sender, expected);
+                    relay.offer(&session_clipboard, &picture, true);
                     if let Some(id) = history {
                         if state.store.history_connected(id).is_ok()
                             && state.lists.borrow().iter().any(|view| view.frequently())
@@ -1203,53 +1276,28 @@ fn open(
                     session_clipboard.set_text(&text);
                 }
                 Event::ClipboardFiles(paths) => {
-                    let files: Vec<_> = paths
-                        .lines()
-                        .filter(|line| line.starts_with('/'))
-                        .map(gtk::gio::File::for_path)
-                        .collect();
-                    if files.is_empty() {
-                        if remote_file_provider.take().is_some_and(|provider| {
-                            session_clipboard.content().as_ref() == Some(&provider)
-                        }) {
-                            let _ = session_clipboard.set_content(None::<&gdk::ContentProvider>);
-                        }
-                    } else {
-                        let urls: Vec<_> = files.iter().map(|file| file.uri()).collect();
-                        let urls: Vec<_> = urls.iter().map(|uri| uri.as_str()).collect();
-                        let uri_list = format!("{}\r\n", urls.join("\r\n"));
-                        let copied_files = format!("copy\n{}", urls.join("\n"));
-                        let provider = gdk::ContentProvider::new_union(&[
-                            gdk::ContentProvider::for_value(
-                                &gdk::FileList::from_array(&files).to_value(),
+                    if !paths.is_empty() && !paths.lines().all(|p| p.starts_with('/')) {
+                        let error = match paths.as_str() {
+                            "!huge" => tr!(
+                                "Сервер не согласовал передачу файлов от 2 ГиБ. Используйте перенаправление диска или общей папки.",
+                                "The server did not negotiate clipboard transfers of 2 GiB or more. Use drive or folder redirection."
                             ),
-                            gdk::ContentProvider::for_bytes(
-                                "text/uri-list",
-                                &glib::Bytes::from_owned(uri_list),
-                            ),
-                            gdk::ContentProvider::for_bytes(
-                                "x-special/gnome-copied-files",
-                                &glib::Bytes::from_owned(copied_files.clone()),
-                            ),
-                            gdk::ContentProvider::for_bytes(
-                                "x-special/mate-copied-files",
-                                &glib::Bytes::from_owned(copied_files),
-                            ),
-                            gdk::ContentProvider::for_bytes(
-                                REMOTE_FILES_MIME,
-                                &glib::Bytes::from_static(b""),
-                            ),
-                            gdk::ContentProvider::for_bytes(
-                                &source_marker,
-                                &glib::Bytes::from_static(b""),
-                            ),
-                        ]);
-                        if session_clipboard.set_content(Some(&provider)).is_ok() {
-                            remote_file_provider = Some(provider);
-                            if std::env::var_os("RDP_MANAGER_TRACE_CLIPBOARD").is_some() {
-                                eprintln!("[rdp-clipboard] published {} remote items", files.len());
-                            }
-                        }
+                            "!limit" => clipboard_files::limit_error(),
+                            "!fuse" => tr!("Не удалось подключить FUSE. Проверьте доступ к /dev/fuse.","Could not mount FUSE. Check access to /dev/fuse."),
+                            _ => clipboard_files::read_error(),
+                        };
+                        message(&status, error, false);
+                        continue;
+                    }
+                    if paths.is_empty() {
+                        relay.clear_remote(&session_clipboard);
+                    } else if picture.is_mapped()
+                        && picture
+                            .root()
+                            .and_then(|root| root.downcast::<gtk::Window>().ok())
+                            .is_some_and(|window| window.is_active())
+                    {
+                        relay.publish(&session_clipboard, paths);
                     }
                 }
                 Event::Certificate(cert, reply) => {
@@ -1350,6 +1398,11 @@ fn open(
                     message: text,
                     cancelled,
                 } => {
+                    relay.invalidate();
+                    relay.clear_remote(&session_clipboard);
+                    if let Some(btn) = cancel_transfer.upgrade() {
+                        btn.set_visible(false);
+                    }
                     if let Some(alert) = pending_certificate.borrow_mut().take() {
                         alert.close();
                     }
@@ -1466,4 +1519,58 @@ pub fn history(parent: &adw::ApplicationWindow, state: Rc<State>) {
     );
     dialog.set_child(Some(&root));
     dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Run with a private X11 or Wayland display"]
+fn gtk_clipboard_large_uri_stream() {
+    use std::{fs, time::Instant};
+    adw::init().unwrap();
+    let clipboard = gdk::Display::default().unwrap().clipboard();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut uris = String::new();
+    for i in 0..10000 {
+        let path = tmp.path().join(format!("{}-{i}", "x".repeat(90)));
+        fs::write(&path, []).unwrap();
+        uris.push_str(&gtk::gio::File::for_path(path).uri());
+        uris.push_str("\r\n");
+    }
+    assert!(uris.len() > 1024 * 1024);
+    let provider = gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(uris));
+    clipboard.set_content(Some(&provider)).unwrap();
+    let relay = FileRelay {
+        generation: Rc::new(Cell::new(0)),
+        remote_generation: Rc::new(Cell::new(0)),
+        offered: Rc::new(Cell::new(false)),
+        sender: std::sync::Weak::new(),
+        marker: String::new(),
+        status: glib::WeakRef::new(),
+        expected: Rc::new(RefCell::new(None)),
+    };
+    let ticks = Rc::new(Cell::new(0));
+    let count = ticks.clone();
+    let timer = glib::timeout_add_local(Duration::from_millis(5), move || {
+        count.set(count.get() + 1);
+        glib::ControlFlow::Continue
+    });
+    let start = Instant::now();
+    let items = glib::MainContext::default()
+        .block_on(relay.prepare(&clipboard, true, 0))
+        .unwrap();
+    timer.remove();
+    assert_eq!(items.len(), 10000);
+    eprintln!(
+        "GTK 10000 entries {:?}, 5 ms timer ticks {}",
+        start.elapsed(),
+        ticks.get()
+    );
+    assert!(ticks.get() > 0);
+    relay.invalidate();
+    assert!(glib::MainContext::default()
+        .block_on(relay.prepare(&clipboard, true, 0))
+        .is_err());
+    clipboard
+        .set_content(None::<&gdk::ContentProvider>)
+        .unwrap();
 }

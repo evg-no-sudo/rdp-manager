@@ -17,15 +17,16 @@
  } CliprdrFuseRequest;
  #endif
  
-@@ -157,6 +160,7 @@
+@@ -157,6 +160,8 @@
  	HANDLE fuse_start_sync;
  	HANDLE fuse_stop_sync;
  	HANDLE fuse_thread;
 +	HANDLE fuse_watchdog;
++	BOOL mounted;
  	struct fuse_session* fuse_sess;
  #if FUSE_USE_VERSION < 30
  	struct fuse_chan* ch;
-@@ -750,6 +754,7 @@
+@@ -750,6 +755,7 @@
  	fuse_request->fuse_file = fuse_file;
  	fuse_request->fuse_req = fuse_req;
  	fuse_request->operation_type = operation_type;
@@ -33,7 +34,7 @@
  
  	while (stream_id == 0 ||
  	       HashTable_GetItemValue(file_context->request_table, (void*)(uintptr_t)stream_id))
-@@ -952,8 +957,8 @@
+@@ -952,8 +958,12 @@
  		return;
  	}
  
@@ -41,10 +42,14 @@
 -	file_info->direct_io = 1;
 +	/* Allow kernel read-ahead. Each clipboard offer owns a separate set of inodes. */
 +	file_info->keep_cache = 0;
++#if FUSE_VERSION >= FUSE_MAKE_VERSION(3, 14)
++	/* No writes here. A self-hosted reader must not wait for FLUSH on exit. */
++	file_info->noflush = 1;
++#endif
  
  	fuse_reply_open(fuse_req, file_info);
  }
-@@ -981,6 +986,7 @@
+@@ -981,6 +987,7 @@
  	file_contents_request.nPositionLow = (UINT32)(offset & 0xFFFFFFFF);
  	file_contents_request.nPositionHigh = (UINT32)((offset >> 32) & 0xFFFFFFFF);
  	file_contents_request.cbRequested = (UINT32)requested_size;
@@ -52,7 +57,7 @@
  	file_contents_request.haveClipDataId = fuse_file->has_clip_data_id;
  	file_contents_request.clipDataId = fuse_file->clip_data_id;
  
-@@ -1034,7 +1040,14 @@
+@@ -1034,7 +1041,14 @@
  		return;
  	}
  
@@ -67,7 +72,7 @@
  
  	result = request_file_range_async(file_context, fuse_file, fuse_req, offset, size);
  	HashTable_Unlock(file_context->inode_table);
-@@ -1187,6 +1200,33 @@
+@@ -1187,6 +1201,33 @@
  	}
  }
  
@@ -101,7 +106,41 @@
  static DWORD WINAPI cliprdr_file_fuse_thread(LPVOID arg)
  {
  	CliprdrFileContext* file = (CliprdrFileContext*)arg;
-@@ -1293,10 +1333,18 @@
+@@ -1197,9 +1238,9 @@
+ 
+ 	struct fuse_args args = FUSE_ARGS_INIT(0, nullptr);
+ 	fuse_opt_add_arg(&args, file->path);
++	fuse_opt_add_arg(&args, "-oauto_unmount");
+ 	file->fuse_sess = fuse_session_new(&args, &cliprdr_file_fuse_oper,
+ 	                                   sizeof(cliprdr_file_fuse_oper), (void*)file);
+-	(void)SetEvent(file->fuse_start_sync);
+ 
+ 	if (file->fuse_sess != nullptr)
+ 	{
+@@ -1207,17 +1248,22 @@
+ 		{
+ 			if (0 == fuse_session_mount(file->fuse_sess, file->path))
+ 			{
++				file->mounted = TRUE;
++				(void)SetEvent(file->fuse_start_sync);
+ 				fuse_session_loop(file->fuse_sess);
+ 				fuse_session_unmount(file->fuse_sess);
+ 			}
+ 			freerdp_del_signal_cleanup_handler(file, fuse_abort);
+ 		}
+ 
++		(void)SetEvent(file->fuse_start_sync);
+ 		WLog_Print(file->log, WLOG_DEBUG, "Waiting for FUSE stop sync");
+ 		if (WaitForSingleObject(file->fuse_stop_sync, INFINITE) == WAIT_FAILED)
+ 			WLog_Print(file->log, WLOG_ERROR, "Failed to wait for stop sync");
+ 		fuse_session_destroy(file->fuse_sess);
+ 	}
++	else
++		(void)SetEvent(file->fuse_start_sync);
+ 	fuse_opt_free_args(&args);
+ 
+ 	DEBUG_CLIPRDR(file->log, "Quitting fuse with mountpoint '%s'", file->path);
+@@ -1293,10 +1339,18 @@
  	}
  	else if (fuse_request->operation_type == FUSE_LL_OPERATION_READ)
  	{
@@ -121,7 +160,7 @@
  
  	switch (fuse_request->operation_type)
  	{
-@@ -1320,6 +1368,7 @@
+@@ -1320,6 +1374,7 @@
  	HashTable_Remove(file_context->request_table,
  	                 (void*)(uintptr_t)file_contents_response->streamId);
  
@@ -129,7 +168,7 @@
  	return CHANNEL_RC_OK;
  }
  #endif
-@@ -2119,6 +2168,12 @@
+@@ -2119,6 +2174,12 @@
  		(void)WaitForSingleObject(file->fuse_thread, INFINITE);
  		(void)CloseHandle(file->fuse_thread);
  	}
@@ -142,7 +181,7 @@
  	if (file->fuse_stop_sync)
  		(void)CloseHandle(file->fuse_stop_sync);
  	if (file->fuse_start_sync)
-@@ -2141,17 +2196,11 @@
+@@ -2141,17 +2202,11 @@
  {
  	WINPR_ASSERT(file);
  
@@ -165,13 +204,16 @@
  		return FALSE;
  	}
  	return TRUE;
-@@ -2499,6 +2548,9 @@
+@@ -2499,8 +2554,10 @@
  	if (!(file->fuse_thread = CreateThread(nullptr, 0, cliprdr_file_fuse_thread, file, 0, nullptr)))
  		goto fail;
  
+-	if (WaitForSingleObject(file->fuse_start_sync, INFINITE) == WAIT_FAILED)
+-		WLog_Print(file->log, WLOG_ERROR, "Failed to wait for start sync");
++	if (WaitForSingleObject(file->fuse_start_sync, INFINITE) != WAIT_OBJECT_0 || !file->mounted)
++		goto fail;
 +	if (!(file->fuse_watchdog = CreateThread(nullptr, 0, clipboard_fuse_watchdog, file, 0, nullptr)))
 +		goto fail;
-+
- 	if (WaitForSingleObject(file->fuse_start_sync, INFINITE) == WAIT_FAILED)
- 		WLog_Print(file->log, WLOG_ERROR, "Failed to wait for start sync");
  #endif
+ 	return file;
+ 

@@ -28,6 +28,42 @@ static UINT clip_list_reply(CliprdrClientContext* ctx,const CLIPRDR_FORMAT_LIST_
 static UINT clip_data_request(CliprdrClientContext* ctx,const CLIPRDR_FORMAT_DATA_REQUEST* request){(void)ctx;assert(request->requestedFormatId==CF_UNICODETEXT);return CHANNEL_RC_OK;}
 static UINT clip_data_reply(CliprdrClientContext* ctx,const CLIPRDR_FORMAT_DATA_RESPONSE* response){Probe* p=((RdpBridge*)ctx->custom)->opaque;assert(response->common.msgFlags==CB_RESPONSE_OK);if(p->file_mode){FILEDESCRIPTORW* files=NULL;UINT32 count=0;assert(cliprdr_parse_file_list(response->requestedFormatData,response->common.dataLen,&files,&count)==0);assert(count==2);assert(files[0].dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY);assert(files[1].nFileSizeLow==3);assert(files[1].cFileName[0]=='f');free(files);}else{assert(response->common.dataLen==14);assert(((WCHAR*)response->requestedFormatData)[0]==0x41f);}return CHANNEL_RC_OK;}
 static UINT clip_file_reply(CliprdrClientContext* ctx,const CLIPRDR_FILE_CONTENTS_RESPONSE* response){(void)ctx;assert(response->common.msgFlags==CB_RESPONSE_OK);assert(response->streamId==7);if(response->cbRequested==3)assert(memcmp(response->requestedData,"abc",3)==0);else{assert(response->cbRequested==8);assert(response->requestedData[0]==3);}return CHANNEL_RC_OK;}
+static UINT expect_rejected_read(CliprdrClientContext* ctx, const CLIPRDR_FILE_CONTENTS_RESPONSE* response) {
+    (void)ctx;
+    assert(response->common.msgFlags == CB_RESPONSE_FAIL);
+    assert(!response->requestedData && !response->cbRequested);
+    return CHANNEL_RC_OK;
+}
+
+static void test_remote_descriptors(void) {
+    const BYTE excessive[] = {1, 64, 0, 0};
+    assert(!strcmp(clipboard_validate(excessive, sizeof(excessive), 0,NULL,NULL), "!limit"));
+    const BYTE bad[] = {1,0,0,0};
+    assert(clipboard_validate(bad, sizeof(bad), 0,NULL,NULL));
+    const char* invalid[] = {"..", "C:\\file", "\\root", "path/evil", "folder\\leaf", "NUL.txt",
+                             "aux", "com1", "name ", "file.", "a?", "a|b", "a\tb", "a*b"};
+    for (size_t i = 0; i < ARRAYSIZE(invalid); ++i) assert(!clipboard_component(invalid[i]));
+    FILEDESCRIPTORW files[2] = {0};
+    const UINT32 flags = CB_STREAM_FILECLIP_ENABLED | CB_HUGE_FILE_SUPPORT_ENABLED;
+    for (int i = 0; i < 2; i++) {
+        files[i].dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_UNICODE;
+        files[i].cFileName[0] = 'a';
+        files[i].nFileSizeHigh = 1;
+    }
+    BYTE* bytes = NULL;
+    UINT32 length = 0;
+    assert(!cliprdr_serialize_file_list_ex(flags,files,1,&bytes,&length));
+    assert(!clipboard_validate(bytes,length,flags,NULL,NULL));
+    assert(!strcmp(clipboard_validate(bytes,length,0,NULL,NULL),"!huge"));
+    free(bytes);
+    assert(!cliprdr_serialize_file_list_ex(flags,files,2,&bytes,&length));
+    assert(clipboard_validate(bytes,length,flags,NULL,NULL));
+    free(bytes);
+    files[0].dwFileAttributes = FILE_ATTRIBUTE_REPARSE_POINT;
+    assert(!cliprdr_serialize_file_list_ex(flags,files,1,&bytes,&length));
+    assert(clipboard_validate(bytes,length,flags,NULL,NULL));
+    free(bytes);
+}
 static void fill(RdpgfxClientContext* gfx,UINT16 top,UINT16 bottom,BYTE value){
     RECTANGLE_16 rect={0,top,640,bottom};
     RDPGFX_SOLID_FILL_PDU cmd={.surfaceId=1,.fillRectCount=1,.fillRects=&rect};
@@ -125,12 +161,17 @@ int main(int argc,char** argv){
     assert(clipboard_server_data(&clip,&reply)==CHANNEL_RC_OK&&strcmp(probe.clipboard,"Привет")==0);
     char name[]="/tmp/rdp-clip-test-XXXXXX";
     int fd=mkstemp(name);assert(fd>=0);assert(write(fd,"abc",3)==3);close(fd);
-    RdpClipboardFile files[]={ {"/tmp","folder",0,1},{name,"folder\\file.txt",3,0} };
+    RdpClipboardFile files[]={ {"/tmp","folder",0,1,{0}},{name,"folder\\file.txt",3,0,{0}} };
+    struct stat st;
+    assert(stat(name,&st)==0);
+    uint64_t identity[]={st.st_dev,st.st_ino,st.st_mtim.tv_sec,st.st_mtim.tv_nsec,st.st_ctim.tv_sec,st.st_ctim.tv_nsec};
+    memcpy(files[1].identity,identity,sizeof(identity));
+    uint32_t objects;
     probe.file_mode=1;
     assert(rdp_manager_clipboard_set_files(avc444,files,2)&&probe.formats==1);
     uint64_t sent, total;
     int started, failed;
-    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed);
+    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed, &objects);
     assert(sent == 0 && total == 3 && !started && !failed);
     CLIPRDR_FORMAT_DATA_REQUEST file_list={.requestedFormatId=0xC001};
     assert(clipboard_server_request(&clip,&file_list)==CHANNEL_RC_OK);
@@ -144,11 +185,29 @@ int main(int argc,char** argv){
     assert(!avc444->clipboard_reads[0].thread);
     assert(rdp_manager_clipboard_bytes(avc444) == 3);
     assert(rdp_manager_clipboard_complete(avc444));
-    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed);
+    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed, &objects);
     assert(sent == 3 && total == 3 && started && !failed);
     ClipboardRead duplicate = { .file_index = 1, .offset = 1, .length = 2 };
     clipboard_record_range(avc444, &duplicate);
     assert(rdp_manager_clipboard_bytes(avc444) == 3);
+    assert(objects == 2);
+    test_remote_descriptors();
+    clip.ClientFileContentsResponse = expect_rejected_read;
+    // A block that finished after the clipboard changed must never leave the client.
+    assert(clipboard_file_request(&clip,&file_range)==CHANNEL_RC_OK);
+    assert(rdp_manager_clipboard_set_text(avc444,""));
+    assert(WaitForSingleObject(avc444->clipboard_reads[0].thread,1000)==WAIT_OBJECT_0);
+    assert(clipboard_flush_reads(avc444));
+    assert(!avc444->clipboard_files && !avc444->clipboard_ranges);
+    assert(rdp_manager_clipboard_set_files(avc444,files,2));
+    assert(clipboard_server_request(&clip,&file_list)==CHANNEL_RC_OK);
+    fd=open(name,O_WRONLY|O_TRUNC);
+    assert(fd>=0 && write(fd,"def",3)==3);
+    close(fd);
+    assert(clipboard_file_request(&clip,&file_range)==CHANNEL_RC_OK);
+    assert(WaitForSingleObject(avc444->clipboard_reads[0].thread,1000)==WAIT_OBJECT_0);
+    assert(clipboard_flush_reads(avc444) && avc444->clipboard_failed);
+    assert(!rdp_manager_clipboard_bytes(avc444));
     unlink(name);
     avc444->clipboard=NULL;
     rdp_manager_free(avc444);

@@ -1,3 +1,9 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "clipboard_limits.h"
+#include <search.h>
+#include <strings.h>
 #include "rdp_bridge.h"
 #include <freerdp/freerdp.h>
 #include <freerdp/error.h>
@@ -42,6 +48,7 @@ typedef struct {
     HANDLE thread;
     char* path;
     UINT64 size, offset, generation;
+    uint64_t identity[6];
     UINT32 length, stream_id, file_index;
     BYTE* data;
     BOOL success;
@@ -61,7 +68,9 @@ struct RdpBridge {
     RdpCertificate certificate;
     RdpClipboard clipboard_callback;
     CliprdrClientContext* clipboard;
-    BOOL clipboard_ready;
+    atomic_bool clipboard_ready;
+    BOOL descriptors_sent;
+    atomic_uint clipboard_flags;
     CliprdrFileContext* remote_files;
     BOOL clipboard_mount_reserved;
     wClipboard* remote_clipboard;
@@ -223,15 +232,20 @@ static void clipboard_trace(const char* message) {
 void rdp_manager_clipboard_receive_files(RdpBridge* bridge, RdpClipboard callback) {
     bridge->files_callback = callback;
 }
+static void clipboard_clear_files(RdpBridge* bridge);
+static void clipboard_error(RdpBridge* bridge, const char* code) {
+    if (bridge->files_callback) bridge->files_callback(bridge->opaque, code);
+}
 static UINT clipboard_capabilities(CliprdrClientContext* context, const CLIPRDR_CAPABILITIES* caps) {
-    RdpBridge* bridge = bridge_of(context->rdpcontext);
-    if (!bridge->remote_files || !caps->cCapabilitiesSets || !caps->capabilitySets)
+    RdpBridge* bridge = context->rdpcontext ? bridge_of(context->rdpcontext) : context->custom;
+    if (!caps->cCapabilitiesSets || !caps->capabilitySets)
         return CHANNEL_RC_OK;
     const CLIPRDR_CAPABILITY_SET* set = caps->capabilitySets;
     if (set->capabilitySetType == CB_CAPSTYPE_GENERAL &&
         set->capabilitySetLength >= CB_CAPSTYPE_GENERAL_LEN) {
         const CLIPRDR_GENERAL_CAPABILITY_SET* general = (const void*)set;
-        if (!cliprdr_file_context_remote_set_flags(bridge->remote_files, general->generalFlags))
+        bridge->clipboard_flags = general->generalFlags & CB_HUGE_FILE_SUPPORT_ENABLED;
+        if (bridge->remote_files && !cliprdr_file_context_remote_set_flags(bridge->remote_files, general->generalFlags))
             return ERROR_INTERNAL_ERROR;
     }
     return CHANNEL_RC_OK;
@@ -252,12 +266,23 @@ static UINT clipboard_request_offer(CliprdrClientContext* context) {
 }
 static UINT clipboard_advertise(RdpBridge* bridge) {
     if (!bridge->clipboard || !bridge->clipboard_ready) return CHANNEL_RC_OK;
+    EnterCriticalSection(&bridge->clipboard_lock);
+    if (!bridge->clipboard_flags) {
+        for (UINT32 i = 0; i < bridge->clipboard_file_count; i++) {
+            if (bridge->clipboard_files[i].size >= (1ULL << 31)) {
+                clipboard_clear_files(bridge);
+                clipboard_error(bridge, "!huge");
+                break;
+            }
+        }
+    }
     CLIPRDR_FORMAT format = bridge->clipboard_files
         ? (CLIPRDR_FORMAT){ .formatId = 0xC001, .formatName = "FileGroupDescriptorW" }
         : (CLIPRDR_FORMAT){ .formatId = CF_UNICODETEXT };
     CLIPRDR_FORMAT_LIST list = { .common = { .msgType = CB_FORMAT_LIST },
                                  .numFormats = bridge->clipboard_text || bridge->clipboard_files ? 1 : 0,
                                  .formats = bridge->clipboard_text || bridge->clipboard_files ? &format : NULL };
+    LeaveCriticalSection(&bridge->clipboard_lock);
     return bridge->clipboard->ClientFormatList(bridge->clipboard, &list);
 }
 static UINT clipboard_ready(CliprdrClientContext* context, const CLIPRDR_MONITOR_READY* ready) {
@@ -268,7 +293,7 @@ static UINT clipboard_ready(CliprdrClientContext* context, const CLIPRDR_MONITOR
         .capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN,
         .version = CB_CAPS_VERSION_2,
         .generalFlags = CB_USE_LONG_FORMAT_NAMES | CB_STREAM_FILECLIP_ENABLED |
-                        CB_FILECLIP_NO_FILE_PATHS
+                        CB_FILECLIP_NO_FILE_PATHS | CB_HUGE_FILE_SUPPORT_ENABLED
     };
     CLIPRDR_CAPABILITIES caps = { .common = { .msgType = CB_CLIP_CAPS },
         .cCapabilitiesSets = 1, .capabilitySets = (CLIPRDR_CAPABILITY_SET*)&general };
@@ -295,7 +320,7 @@ static UINT clipboard_server_list(CliprdrClientContext* context, const CLIPRDR_F
         if (format->formatId && format->formatName &&
             strcmp(format->formatName, "FileGroupDescriptorW") == 0) {
             if (!bridge->remote_files) {
-                clipboard_trace("server offers files but local FUSE receiver is unavailable");
+                clipboard_error(bridge, "!fuse");
                 continue;
             }
             clipboard_trace("requesting remote file list");
@@ -307,79 +332,129 @@ static UINT clipboard_server_list(CliprdrClientContext* context, const CLIPRDR_F
     }
     return clipboard_request_offer(context);
 }
-static BOOL clipboard_valid_file_list(const BYTE* data, UINT32 size) {
-    if (size < 4 || size > 4 + 4096 * sizeof(FILEDESCRIPTORW)) return FALSE;
+static BOOL clipboard_component(const char* name) {
+    size_t len = strlen(name);
+    if (!len || len > 255 || name[len-1] == '.' || name[len-1] == ' ' || strpbrk(name, "\\/:\"<>|?*")) return FALSE;
+    for (const unsigned char* p = (const unsigned char*)name; *p; ++p)
+        if (*p < 32) return FALSE;
+    size_t stem = strcspn(name, ".");
+    while (stem && name[stem-1] == ' ') --stem;
+    if (stem == 3 && (!strncasecmp(name,"CON",3) || !strncasecmp(name,"PRN",3) ||
+                      !strncasecmp(name,"AUX",3) || !strncasecmp(name,"NUL",3))) return FALSE;
+    if (!strncasecmp(name,"COM",3) || !strncasecmp(name,"LPT",3)) {
+        if (stem == 4 && name[3] >= '1' && name[3] <= '9') return FALSE;
+        if (stem == 5 && (unsigned char)name[3] == 0xc2 &&
+            ((unsigned char)name[4] == 0xb9 || (unsigned char)name[4] == 0xb2 ||
+             (unsigned char)name[4] == 0xb3)) return FALSE;
+    }
+    return TRUE;
+}
+
+/* Validate before giving FreeRDP a selection. Every parent must already exist.
+ * hsearch_r borrows the keys until hdestroy_r. */
+static const char* clipboard_validate(const BYTE* data, UINT32 size, UINT32 flags,
+                                      FILEDESCRIPTORW** result, UINT32* result_count) {
+    if (!data || size < 4) return "!invalid";
+    UINT32 n = data[0] | ((UINT32)data[1] << 8) | ((UINT32)data[2] << 16) | ((UINT32)data[3] << 24);
+    if (n > RDPM_MAX_ENTRIES) return "!limit";
+    if (!n || size != 4 + n * 592u) return "!invalid";
     FILEDESCRIPTORW* files = NULL;
     UINT32 count = 0;
-    if (cliprdr_parse_file_list(data, size, &files, &count) != CHANNEL_RC_OK) {
-        free(files);
-        return FALSE;
-    }
-    BOOL valid = count > 0;
-    for (UINT32 i = 0; valid && i < count; i++) {
-        const WCHAR* name = files[i].cFileName;
-        if (!name[0] || name[0] == '\\') valid = FALSE;
-        size_t j = 0, start = 0;
-        for (; j < ARRAYSIZE(files[i].cFileName) && name[j]; j++) {
-            if (name[j] == '\\') {
-                if (j == start || (name[start] == '.' &&
-                    (j == start + 1 || (j == start + 2 && name[start + 1] == '.'))))
-                    valid = FALSE;
-                start = j + 1;
-            }
-            if (name[j] < 32 || name[j] == '/' || name[j] == ':') {
-                valid = FALSE;
-                break;
+    struct hsearch_data index = {0};
+    char** names = calloc(n, sizeof(*names));
+    const char* error = "!invalid";
+    if (!names || !hcreate_r(n * 2, &index) ||
+        cliprdr_parse_file_list(data, size, &files, &count) != CHANNEL_RC_OK || count != n) goto done;
+    for (UINT32 i = 0; i < count; ++i) {
+        FILEDESCRIPTORW* file = &files[i];
+        if (file->cFileName[259] || file->dwFileAttributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) goto done;
+        if (file->dwFlags & FD_FILESIZE) {
+            if (file->nFileSizeHigh > INT32_MAX) goto done;
+            if (!(flags & CB_HUGE_FILE_SUPPORT_ENABLED) &&
+                (file->nFileSizeHigh || file->nFileSizeLow > INT32_MAX)) {
+                error = "!huge";
+                goto done;
             }
         }
-        if (j == ARRAYSIZE(files[i].cFileName) || j == start ||
-            (name[start] == '.' && (j == start + 1 ||
-                (j == start + 2 && name[start + 1] == '.')))) valid = FALSE;
+        char* path = names[i] = ConvertWCharToUtf8Alloc(file->cFileName, NULL);
+        if (!path) goto done;
+        char* slash = strrchr(path, '\\');
+        if (!clipboard_component(slash ? slash + 1 : path)) goto done;
+        ENTRY key = {path, file}, *found = NULL;
+        if (slash) {
+            *slash = 0;
+            if (!hsearch_r(key, FIND, &found, &index) ||
+                !(((FILEDESCRIPTORW*)found->data)->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) goto done;
+            *slash = '\\';
+        }
+        if (!hsearch_r(key, ENTER, &found, &index) || found->data != file) goto done;
     }
-    free(files);
-    return valid;
+    error = NULL;
+done:
+    if (index.table) hdestroy_r(&index);
+    if (names) for (UINT32 i = 0; i < n; ++i) free(names[i]);
+    free(names);
+    if (!error && result && result_count) {
+        *result = files;
+        *result_count = count;
+    } else free(files);
+    return error;
 }
 static UINT clipboard_server_data(CliprdrClientContext* context, const CLIPRDR_FORMAT_DATA_RESPONSE* response) {
     RdpBridge* bridge = clipboard_bridge(context);
     UINT32 format = bridge->requested_format;
     bridge->requested_format = 0;
+    if (format && !bridge->request_superseded && bridge->requested_files &&
+        (!(response->common.msgFlags & CB_RESPONSE_OK) || !response->requestedFormatData))
+        clipboard_error(bridge, "!invalid");
     if (!format || bridge->request_superseded || !(response->common.msgFlags & CB_RESPONSE_OK) ||
         !response->requestedFormatData)
         return clipboard_request_offer(context);
     UINT32 size = response->common.dataLen;
     if (bridge->requested_files)
         clipboard_trace("received remote file list response");
-    if (bridge->requested_files && clipboard_valid_file_list(response->requestedFormatData, size)) {
+    if (bridge->requested_files) {
+        if (getenv("RDP_MANAGER_TRACE_CLIPBOARD")) fprintf(stderr, "[rdp-clipboard] size=%u flags=%u\n", size, bridge->clipboard_flags);
+        FILEDESCRIPTORW* files = NULL;
+        UINT32 count = 0;
+        const char* error = clipboard_validate(response->requestedFormatData, size,
+                                               bridge->clipboard_flags, &files, &count);
+        if (error) {
+            clipboard_error(bridge, error);
+            return CHANNEL_RC_OK;
+        }
+        BOOL published = FALSE;
         wClipboard* clipboard = bridge->remote_clipboard;
         if (cliprdr_file_context_update_server_data(bridge->remote_files, clipboard,
                 response->requestedFormatData, size)) {
             const char* base = ClipboardGetDelegate(clipboard)->basePath;
-            FILEDESCRIPTORW* files = NULL;
-            UINT32 count = 0;
-            if (base && !strchr(base, '\n') &&
-                cliprdr_parse_file_list(response->requestedFormatData, size, &files, &count) == CHANNEL_RC_OK) {
+            if (base && !strchr(base, '\n')) {
                 char* paths = NULL;
                 size_t length = 0;
                 FILE* output = open_memstream(&paths, &length);
                 if (output) {
+                    BOOL valid = TRUE;
                     for (UINT32 i = 0; i < count; i++) {
                         const WCHAR* wide = files[i].cFileName;
                         size_t j = 0;
                         while (wide[j] && wide[j] != '\\') j++;
                         if (wide[j]) continue;
                         char* name = ConvertWCharToUtf8Alloc(wide, NULL);
-                        if (name) fprintf(output, "%s/%s\n", base, name);
+                        if (!name || fprintf(output, "%s/%s\n", base, name) < 0) valid = FALSE;
                         free(name);
                     }
-                    if (fclose(output) == 0 && length && length <= 1024 * 1024)
+                    if (fclose(output) == 0 && valid && length && length <= RDPM_MAX_PATH_BYTES) {
                         bridge->files_callback(bridge->opaque, paths);
+                        published = TRUE;
+                    }
                     else clipboard_trace("could not generate local file paths");
                     free(paths);
                 }
             }
-            free(files);
         } else clipboard_trace("could not expose remote files through FUSE");
-    } else if (!bridge->requested_files && size >= 2 && size <= 2 * 1024 * 1024 && size % 2 == 0) {
+        free(files);
+        if (!published) clipboard_error(bridge, "!invalid");
+    } else if (size >= 2 && size <= 2 * 1024 * 1024 && size % 2 == 0) {
         WCHAR* wide = calloc(size / 2 + 1, sizeof(WCHAR));
         if (!wide) return CHANNEL_RC_NO_MEMORY;
         memcpy(wide, response->requestedFormatData, size);
@@ -387,7 +462,7 @@ static UINT clipboard_server_data(CliprdrClientContext* context, const CLIPRDR_F
         free(wide);
         if (utf8) { bridge->clipboard_callback(bridge->opaque, utf8); free(utf8); }
     }
-    else if (bridge->requested_files) clipboard_trace("invalid remote file list");
+
     return CHANNEL_RC_OK;
 }
 static UINT clipboard_server_request(CliprdrClientContext* context, const CLIPRDR_FORMAT_DATA_REQUEST* request) {
@@ -417,12 +492,14 @@ static UINT clipboard_server_request(CliprdrClientContext* context, const CLIPRD
                 free(name);
                 if (!valid) break;
             }
-            if (valid && cliprdr_serialize_file_list(descriptors, bridge->clipboard_file_count,
+            if (valid && cliprdr_serialize_file_list_ex(CB_STREAM_FILECLIP_ENABLED | bridge->clipboard_flags, descriptors, bridge->clipboard_file_count,
                                                      &file_data, &file_length) != CHANNEL_RC_OK) file_data = NULL;
+            bridge->descriptors_sent = file_data != NULL;
             free(descriptors);
         }
     }
     LeaveCriticalSection(&bridge->clipboard_lock);
+    if (!file_data && request->requestedFormatId == 0xC001) clipboard_error(bridge, "!invalid");
     if (file_data) {
         response.common.msgFlags = CB_RESPONSE_OK;
         response.common.dataLen = file_length;
@@ -437,12 +514,35 @@ static UINT clipboard_server_request(CliprdrClientContext* context, const CLIPRD
     free(file_data);
     return result;
 }
+/* Walk from / without following a symlink, including in parent directories.
+ * The path belongs to this job and is no longer needed after open. */
+static int clipboard_open(char* path) {
+    if (*path != '/') return -1;
+    int fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    char* rest = path + 1;
+    while (fd >= 0 && rest) {
+        char* part = strsep(&rest, "/");
+        int next = -1;
+        if (*part && strcmp(part, ".") && strcmp(part, ".."))
+            next = openat(fd, part, O_NOFOLLOW | O_CLOEXEC |
+                          (rest ? O_PATH | O_DIRECTORY : O_RDONLY | O_NONBLOCK));
+        close(fd);
+        fd = next;
+    }
+    return fd;
+}
+static BOOL clipboard_matches(int fd, const ClipboardRead* read) {
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (UINT64)st.st_size != read->size) return FALSE;
+    const uint64_t identity[] = {st.st_dev, st.st_ino, st.st_mtim.tv_sec, st.st_mtim.tv_nsec,
+                                 st.st_ctim.tv_sec, st.st_ctim.tv_nsec};
+    return !memcmp(identity, read->identity, sizeof(identity));
+}
 static DWORD WINAPI clipboard_read_block(void* opaque) {
     ClipboardRead* read = opaque;
-    int fd = open(read->path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd = clipboard_open(read->path);
     if (fd < 0) return 0;
-    struct stat info;
-    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && (UINT64)info.st_size == read->size) {
+    if (clipboard_matches(fd, read)) {
         read->data = malloc(read->length ? read->length : 1);
         if (read->data) {
             size_t done = 0;
@@ -453,7 +553,7 @@ static DWORD WINAPI clipboard_read_block(void* opaque) {
                 if (length <= 0) break;
                 done += (size_t)length;
             }
-            read->success = done == read->length;
+            read->success = done == read->length && clipboard_matches(fd, read);
         }
     }
     close(fd);
@@ -474,8 +574,9 @@ static BOOL clipboard_start_read(RdpBridge* bridge, const RdpClipboardFile* file
             .offset = offset, .length = length, .stream_id = stream_id,
             .generation = bridge->clipboard_generation, .file_index = file_index };
         if (!read->path) return FALSE;
+        memcpy(read->identity, file->identity, sizeof(read->identity));
         read->thread = CreateThread(NULL, 0, clipboard_read_block, read, 0, NULL);
-        if (read->thread) return TRUE;
+        if (read->thread) { SetEvent(bridge->input_event); return TRUE; }
         free(read->path);
         *read = (ClipboardRead){0};
         return FALSE;
@@ -492,9 +593,9 @@ static void clipboard_record_range(RdpBridge* bridge, const ClipboardRead* read)
 
     ClipboardRange* range = *next;
     if (!range || range->start > end) {
-        if (bridge->clipboard_range_count >= 8192) return;
+        if (bridge->clipboard_range_count >= RDPM_MAX_RANGES) { bridge->clipboard_failed = TRUE; return; }
         range = malloc(sizeof(*range));
-        if (!range) return;
+        if (!range) { bridge->clipboard_failed = TRUE; return; }
         *range = (ClipboardRange){ start, end, *next };
         *next = range;
         bridge->clipboard_range_count++;
@@ -527,6 +628,7 @@ static BOOL clipboard_flush_reads(RdpBridge* bridge) {
             continue;
         }
         ClipboardRead read = *slot;
+        if (read.generation != bridge->clipboard_generation) read.success = FALSE;
         *slot = (ClipboardRead){0};
         LeaveCriticalSection(&bridge->clipboard_lock);
         if (bridge->clipboard) {
@@ -560,7 +662,7 @@ static UINT clipboard_file_request(CliprdrClientContext* context, const CLIPRDR_
     BYTE size[8];
     BOOL queued = FALSE;
     EnterCriticalSection(&bridge->clipboard_lock);
-    if (bridge->clipboard_files && request->listIndex < bridge->clipboard_file_count) {
+    if (bridge->descriptors_sent && bridge->clipboard_files && request->listIndex < bridge->clipboard_file_count) {
         const RdpClipboardFile* file = &bridge->clipboard_files[request->listIndex];
         if (request->dwFlags == FILECONTENTS_SIZE) {
             for (size_t i = 0; i < sizeof(size); i++) size[i] = (BYTE)(file->size >> (8 * i));
@@ -578,6 +680,10 @@ static UINT clipboard_file_request(CliprdrClientContext* context, const CLIPRDR_
                 if (!queued) bridge->clipboard_failed = TRUE;
             }
         }
+    }
+    if (!queued && request->dwFlags == FILECONTENTS_RANGE && bridge->clipboard_files) {
+        bridge->clipboard_started = TRUE;
+        bridge->clipboard_failed = TRUE;
     }
     LeaveCriticalSection(&bridge->clipboard_lock);
     return queued ? CHANNEL_RC_OK : context->ClientFileContentsResponse(context, &response);
@@ -606,13 +712,14 @@ static void clipboard_clear_files(RdpBridge* bridge) {
     free(bridge->clipboard_files);
     bridge->clipboard_files = NULL;
     bridge->clipboard_file_count = 0;
+    bridge->descriptors_sent = FALSE;
     bridge->clipboard_generation++;
     atomic_store(&bridge->clipboard_bytes, 0);
 }
 int rdp_manager_clipboard_set_text(RdpBridge* bridge, const char* text) {
     if (!bridge || !text || strlen(text) > 1024 * 1024) return 0;
-    char* copy = strdup(text);
-    if (!copy) return 0;
+    char* copy = *text ? strdup(text) : NULL;
+    if (*text && !copy) return 0;
     EnterCriticalSection(&bridge->clipboard_lock);
     clipboard_clear_files(bridge);
     if (bridge->clipboard_text) { SecureZeroMemory(bridge->clipboard_text, strlen(bridge->clipboard_text)); free(bridge->clipboard_text); }
@@ -621,16 +728,30 @@ int rdp_manager_clipboard_set_text(RdpBridge* bridge, const char* text) {
     return clipboard_advertise(bridge) == CHANNEL_RC_OK;
 }
 int rdp_manager_clipboard_set_files(RdpBridge* bridge, const RdpClipboardFile* files, UINT32 count) {
-    if (!bridge || !files || !count || count > 4096) return 0;
+    if (!bridge || !files || !count) return 0;
+    if (count > RDPM_MAX_ENTRIES) {
+        clipboard_error(bridge, "!limit");
+        return rdp_manager_clipboard_set_text(bridge, "");
+    }
+    size_t remaining = RDPM_MAX_PATH_BYTES;
+    UINT64 total = 0;
+    for (UINT32 i = 0; i < count; ++i) {
+        size_t length = files[i].source ? strlen(files[i].source) + 1 : 0;
+        if (!length || length > remaining || !files[i].remote_name ||
+            strlen(files[i].remote_name) > 259 * 4 || files[i].size > INT64_MAX ||
+            files[i].size > UINT64_MAX - total) goto fail;
+        remaining -= length;
+        if (!files[i].directory) total += files[i].size;
+    }
     RdpClipboardFile* copy = calloc(count, sizeof(*copy));
-    if (!copy) return 0;
+    if (!copy) goto fail;
     for (UINT32 i = 0; i < count; i++) {
         copy[i] = files[i];
         copy[i].source = files[i].source ? strdup(files[i].source) : NULL;
         copy[i].remote_name = files[i].remote_name ? strdup(files[i].remote_name) : NULL;
         if (!copy[i].source || !copy[i].remote_name) {
             for (UINT32 j = 0; j <= i; j++) { free((char*)copy[j].source); free((char*)copy[j].remote_name); }
-            free(copy); return 0;
+            free(copy); goto fail;
         }
     }
     EnterCriticalSection(&bridge->clipboard_lock);
@@ -640,10 +761,16 @@ int rdp_manager_clipboard_set_files(RdpBridge* bridge, const RdpClipboardFile* f
     bridge->clipboard_files = copy;
     bridge->clipboard_file_count = count;
     bridge->clipboard_ranges = calloc(count, sizeof(*bridge->clipboard_ranges));
-    for (UINT32 i = 0; i < count; i++)
-        if (!copy[i].directory) bridge->clipboard_total += copy[i].size;
+    if (!bridge->clipboard_ranges) {
+        LeaveCriticalSection(&bridge->clipboard_lock);
+        goto fail;
+    }
+    bridge->clipboard_total = total;
     LeaveCriticalSection(&bridge->clipboard_lock);
     return clipboard_advertise(bridge) == CHANNEL_RC_OK;
+fail:
+    clipboard_error(bridge, "!invalid");
+    return rdp_manager_clipboard_set_text(bridge, "");
 }
 static void channel_connected(void* context, const ChannelConnectedEventArgs* event) {
     rdpContext* ctx = context;
@@ -666,7 +793,6 @@ static void channel_connected(void* context, const ChannelConnectedEventArgs* ev
                 bridge->remote_clipboard = ClipboardCreate();
             if (bridge->remote_clipboard && cliprdr_file_context_init(files, clip)) {
                 bridge->remote_files = files;
-                clip->ServerCapabilities = clipboard_capabilities;
             } else if (files) {
                 cliprdr_file_context_free(files);
                 clip->custom = bridge;
@@ -683,6 +809,7 @@ static void channel_connected(void* context, const ChannelConnectedEventArgs* ev
         if (bridge->files_callback)
             clipboard_trace(bridge->remote_files ? "FUSE receiver initialized" :
                 "FUSE receiver unavailable (check /dev/fuse, FreeRDP build and concurrent sessions)");
+        clip->ServerCapabilities = clipboard_capabilities;
         clip->MonitorReady = clipboard_ready;
         clip->ServerFormatList = clipboard_server_list;
         clip->ServerFormatDataRequest = clipboard_server_request;
@@ -739,6 +866,10 @@ static void channel_disconnected(void* context, const ChannelDisconnectedEventAr
         bridge->clipboard = NULL;
         bridge->clipboard_ready = FALSE;
         bridge->requested_format = bridge->offered_format = 0;
+        bridge->clipboard_flags = 0;
+        EnterCriticalSection(&bridge->clipboard_lock);
+        clipboard_clear_files(bridge);
+        LeaveCriticalSection(&bridge->clipboard_lock);
     }
     EnterCriticalSection(&bridge->graphics_lock);
     if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) { bridge->disp = NULL; bridge->layout_retry_at = 0; bridge->disp_ready = FALSE; }
@@ -942,6 +1073,8 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     atomic_init(&bridge->connected, 0);
     atomic_init(&bridge->frame_dirty, 0);
     atomic_init(&bridge->paints, 0);
+    atomic_init(&bridge->clipboard_ready, FALSE);
+    atomic_init(&bridge->clipboard_flags, 0);
     atomic_init(&bridge->clipboard_bytes, 0);
     atomic_init(&bridge->clipboard_complete, FALSE);
     atomic_init(&bridge->input_wakes, 0);
@@ -1089,10 +1222,15 @@ int rdp_manager_poll(RdpBridge* bridge) {
     if (!count) return -1;
     DWORD input_index = count;
     handles[count++] = bridge->input_event;
+    /* Do not wait for the next desktop packet or 15 ms timeout per block. */
+    EnterCriticalSection(&bridge->clipboard_lock);
+    for (size_t i = 0; i < CLIPBOARD_READ_SLOTS && count < ARRAYSIZE(handles); i++)
+        if (bridge->clipboard_reads[i].thread) handles[count++] = bridge->clipboard_reads[i].thread;
+    LeaveCriticalSection(&bridge->clipboard_lock);
     DWORD result = WaitForMultipleObjects(count, handles, FALSE, 15);
     if (result == WAIT_FAILED) return -1;
     if (result == WAIT_OBJECT_0 + input_index) atomic_fetch_add(&bridge->input_wakes, 1);
-    if (result != WAIT_TIMEOUT && result != WAIT_OBJECT_0 + input_index && !freerdp_check_event_handles(ctx)) return 0;
+    if (result < WAIT_OBJECT_0 + input_index && !freerdp_check_event_handles(ctx)) return 0;
     if (!clipboard_flush_reads(bridge)) return 0;
     return publish_frame(bridge, FALSE);
 }
@@ -1254,8 +1392,9 @@ int rdp_manager_clipboard_complete(const RdpBridge* bridge) {
 }
 
 void rdp_manager_clipboard_progress(RdpBridge* bridge, uint64_t* sent, uint64_t* total,
-                                    int* started, int* failed) {
-    EnterCriticalSection(&bridge->clipboard_lock);
+                                    int* started, int* failed, uint32_t* count) {
+    if (!TryEnterCriticalSection(&bridge->clipboard_lock)) return;
+    *count = bridge->clipboard_file_count;
     *sent = bridge->clipboard_covered;
     *total = bridge->clipboard_total;
     *started = bridge->clipboard_started;

@@ -1,0 +1,80 @@
+--- a/client/common/client_cliprdr_file.c
++++ b/client/common/client_cliprdr_file.c
+@@ -81,6 +81,7 @@
+ {
+ 	CliprdrFuseFile* parent;
+ 	wArrayList* children;
++	wHashTable* names;
+ 
+ 	size_t filename_len;
+ 	const char* filename;
+@@ -201,6 +202,7 @@
+ 	if (!fuse_file)
+ 		return;
+ 
++	HashTable_Free(fuse_file->names);
+ 	ArrayList_Free(fuse_file->children);
+ 	free(fuse_file->filename_with_root);
+ 
+@@ -713,6 +715,9 @@
+ 	WINPR_ASSERT(file_context);
+ 	WINPR_ASSERT(parent);
+ 
++	if (parent->names)
++		return HashTable_GetItemValue(parent->names, name);
++
+ 	for (size_t i = 0; i < ArrayList_Count(parent->children); ++i)
+ 	{
+ 		CliprdrFuseFile* child = ArrayList_GetItem(parent->children, i);
+@@ -830,7 +835,7 @@
+ 	attr->st_uid = getuid();
+ 	attr->st_gid = getgid();
+ 	attr->st_atime = attr->st_mtime = attr->st_ctime =
+-	    (fuse_file->has_last_write_time ? fuse_file->last_write_time_unix : time(nullptr));
++	    (fuse_file->has_last_write_time ? fuse_file->last_write_time_unix : 0);
+ }
+ 
+ static void cliprdr_file_fuse_lookup(fuse_req_t fuse_req, fuse_ino_t parent_ino, const char* name)
+@@ -1107,7 +1112,7 @@
+ 	DEBUG_CLIPRDR(file_context->log, "Reading directory \"%s\" at offset %ld",
+ 	              fuse_file->filename_with_root, offset);
+ 
+-	if ((offset < 0) || ((size_t)offset >= ArrayList_Count(fuse_file->children)))
++	if ((offset < 0) || ((size_t)offset >= ArrayList_Count(fuse_file->children) + 2))
+ 	{
+ 		HashTable_Unlock(file_context->inode_table);
+ 		fuse_reply_buf(fuse_req, nullptr, 0);
+@@ -1154,10 +1159,9 @@
+ 		written_size += entry_size;
+ 	}
+ 
+-	for (size_t j = 0, i = 2; j < ArrayList_Count(fuse_file->children); ++j, ++i)
+-	{
+-		if (i < (size_t)offset)
+-			continue;
++	for (size_t i = MAX((size_t)offset, 2u), j = i - 2;
++	     j < ArrayList_Count(fuse_file->children); ++j, ++i)
++	{
+ 
+ 		child = ArrayList_GetItem(fuse_file->children, j);
+ 
+@@ -1942,6 +1946,19 @@
+ 		}
+ 	}
+ 
++	/* Keep readdir order, but index siblings for FUSE lookup. The parent
++	 * owns only the index. The inode table owns the entries. */
++	CliprdrFuseFile* parent = fuse_file->parent;
++	if (!parent->names)
++	{
++		parent->names = HashTable_New(FALSE);
++		if (!parent->names || !HashTable_SetHashFunction(parent->names, HashTable_StringHash))
++			return FALSE;
++		HashTable_KeyObject(parent->names)->fnObjectEquals = HashTable_StringCompare;
++	}
++	if (!HashTable_Insert(parent->names, fuse_file->filename, fuse_file))
++		return FALSE;
++
+ 	crc = TRUE;
+ 
+ end:

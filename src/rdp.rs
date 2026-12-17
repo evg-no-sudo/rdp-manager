@@ -22,6 +22,7 @@ struct NativeClipboardFile {
     remote_name: *const c_char,
     size: u64,
     directory: c_int,
+    identity: [u64; 6],
 }
 type FrameCallback = unsafe extern "C" fn(*mut c_void, *const u8, u32, u32, u32) -> c_int;
 type CertCallback = unsafe extern "C" fn(
@@ -72,6 +73,7 @@ extern "C" {
         total: *mut u64,
         started: *mut i32,
         failed: *mut i32,
+        count: *mut u32,
     );
     fn rdp_manager_clipboard_set_text(native: *mut Native, text: *const c_char) -> c_int;
     fn rdp_manager_clipboard_set_files(
@@ -238,6 +240,7 @@ enum ClipboardOffer {
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClipboardProgress {
+    pub count: u32,
     pub sent: u64,
     pub total: u64,
     pub started: bool,
@@ -246,7 +249,7 @@ pub struct ClipboardProgress {
 
 impl ClipboardProgress {
     pub fn complete(self) -> bool {
-        self.total > 0 && self.sent == self.total
+        !self.failed && self.total > 0 && self.sent == self.total
     }
 }
 
@@ -272,6 +275,7 @@ impl Control {
                         &mut progress.total,
                         &mut started,
                         &mut failed,
+                        &mut progress.count,
                     );
                 }
                 progress.started = started != 0;
@@ -369,6 +373,7 @@ impl Control {
 }
 
 struct Callbacks {
+    mount: Mutex<Option<clipboard_files::MountGuard>>,
     certificate_prompted: AtomicBool,
     control: Arc<Control>,
     events: mpsc::Sender<Event>,
@@ -389,6 +394,13 @@ unsafe extern "C" fn clipboard_files_callback(opaque: *mut c_void, paths: *const
     let _ = std::panic::catch_unwind(|| {
         let callbacks = unsafe { &*(opaque as *const Callbacks) };
         if let Ok(paths) = unsafe { CStr::from_ptr(paths) }.to_str() {
+            if paths.starts_with('/') {
+                if let Ok(mut guard) = callbacks.mount.lock() {
+                    if guard.is_none() {
+                        *guard = clipboard_files::MountGuard::watch(paths);
+                    }
+                }
+            }
             let _ = callbacks
                 .events
                 .send(Event::ClipboardFiles(paths.to_owned()));
@@ -649,6 +661,7 @@ pub fn start_session(
             ACTIVE.fetch_add(1, Ordering::Relaxed);
             let mut callbacks = Box::new(Callbacks {
                 certificate_prompted: AtomicBool::new(false),
+                mount: Mutex::new(None),
                 control: worker.clone(),
                 events: events.clone(),
             });
@@ -659,6 +672,11 @@ pub fn start_session(
                 callbacks
                     .certificate_prompted
                     .store(false, Ordering::Relaxed);
+                if attempt > 0 {
+                    if let Ok(mut pending) = worker.clipboard.lock() {
+                        pending.take();
+                    }
+                }
                 let mut connected = None;
                 let mut retryable = false;
                 let result = run(
@@ -1019,6 +1037,7 @@ fn run(
                                     remote_name: name.as_ptr(),
                                     size: f.size,
                                     directory: i32::from(f.directory),
+                                    identity: f.identity,
                                 })
                                 .collect();
                             unsafe {
@@ -1046,6 +1065,9 @@ fn run(
     }
     unsafe {
         rdp_manager_free(native);
+    }
+    if let Ok(mut guard) = callbacks.mount.lock() {
+        guard.take();
     }
     if !connected && !control.stopped.load(Ordering::Acquire) {
         return Err(RunFailure {
@@ -1109,6 +1131,7 @@ mod tests {
         });
         let mut callbacks = Callbacks {
             certificate_prompted: AtomicBool::new(false),
+            mount: Mutex::new(None),
             control: control.clone(),
             events,
         };
@@ -1204,6 +1227,209 @@ mod tests {
             keyboard_layout: 0x419,
             quality: 0,
         }
+    }
+
+    #[test]
+    #[ignore = "Run scripts/test-clipboard-files.sh with FUSE"]
+    fn clipboard_round_trip() {
+        use std::{fs, os::unix::fs::FileExt, time::Instant};
+        let port = std::env::var("RDP_MANAGER_NATIVE_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let root =
+            tempfile::tempdir_in(std::env::var("RDP_MANAGER_NATIVE_FIXTURE").unwrap()).unwrap();
+        let timeout = Duration::from_secs(30);
+        let connect = |port| {
+            let (ctrl, rx) = start_session(fixture_config(port), false).unwrap();
+            loop {
+                match rx.recv_timeout(timeout).unwrap() {
+                    Event::Certificate(_, tx) => tx.send(CertificateDecision::Session).unwrap(),
+                    Event::Connected => return (ctrl, rx),
+                    Event::Ended { .. } => panic!("connection lost"),
+                    _ => {}
+                }
+            }
+        };
+        let send = |ctrl: &Control, rx: &Receiver<Event>, path: &std::path::Path| {
+            let items = clipboard_files::snapshot(&[path.into()]).unwrap();
+            ctrl.clipboard_files(items);
+            loop {
+                match rx.recv_timeout(timeout).unwrap() {
+                    Event::ClipboardFiles(paths) if !paths.is_empty() => return paths,
+                    Event::Ended { .. } => panic!("connection lost"),
+                    _ => {}
+                }
+            }
+        };
+        let (ctrl, rx) = connect(port);
+        let offer = |path: &std::path::Path| send(&ctrl, &rx, path);
+        let mib = 1u64 << 20;
+        for case in std::env::var("RDP_MANAGER_TEST_FILES").unwrap().split(',') {
+            let start = Instant::now();
+            let src = root.path().join(format!("Каталог {case} 🐈"));
+            if case == "relay" {
+                let second = std::env::var("RDP_MANAGER_SECOND_PORT")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let (other, events) = connect(second);
+                let payload = vec![42; 8 << 20];
+                fs::write(&src, &payload).unwrap();
+                let a = offer(&src);
+                let a = std::path::Path::new(a.trim_end());
+                let b = send(&other, &events, a);
+                let b = std::path::Path::new(b.trim_end());
+                assert_ne!(a, b);
+                assert_eq!(fs::read(b).unwrap(), payload);
+                assert!(
+                    ctrl.clipboard_progress().complete() && other.clipboard_progress().complete()
+                );
+                other.stop();
+                while !matches!(events.recv_timeout(timeout).unwrap(), Event::Ended { .. }) {}
+                assert!(!b.exists());
+                assert!(a.exists());
+            } else if case == "change" {
+                fs::write(&src, b"original").unwrap();
+                let a = offer(&src);
+                fs::remove_file(&src).unwrap();
+                fs::write(&src, b"modified").unwrap();
+                assert!(fs::read(a.trim_end()).is_err());
+                assert!(ctrl.clipboard_progress().failed);
+                let other = root.path().join("replacement");
+                fs::write(&other, b"new").unwrap();
+                let b = offer(&other);
+                assert!(!std::path::Path::new(a.trim_end()).exists());
+                assert_eq!(fs::read(b.trim_end()).unwrap(), b"new");
+            } else if matches!(case, "disconnect" | "close" | "crash" | "cancel") {
+                fs::File::create(&src).unwrap().set_len(1 << 30).unwrap();
+                let a = offer(&src);
+                let mut reader = fs::File::open(a.trim_end()).unwrap();
+                let mut data = [0; 8192];
+                std::io::Read::read_exact(&mut reader, &mut data).unwrap();
+                let copy =
+                    std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+                if case == "crash" {
+                    eprintln!(
+                        "crash mount {}",
+                        std::path::Path::new(a.trim_end())
+                            .ancestors()
+                            .nth(2)
+                            .unwrap()
+                            .display()
+                    );
+                    std::process::exit(86);
+                } else if case == "disconnect" {
+                    // The loopback server closes its socket after the first few blocks.
+                } else if case == "cancel" {
+                    ctrl.clipboard_text(String::new());
+                } else {
+                    ctrl.stop();
+                }
+                assert!(copy.join().unwrap().is_err());
+                if case != "cancel" {
+                    while !matches!(rx.recv_timeout(timeout).unwrap(), Event::Ended { .. }) {}
+                    assert!(!std::path::Path::new(a.trim_end()).exists());
+                    return;
+                }
+            } else if case == "tree" {
+                fs::create_dir(&src).unwrap();
+                fs::create_dir(src.join("empty")).unwrap();
+                fs::write(src.join("zero"), []).unwrap();
+                for i in 0..100 {
+                    let dir = src.join(i.to_string());
+                    fs::create_dir(&dir).unwrap();
+                    for j in 0..100 {
+                        fs::write(dir.join(j.to_string()), [i as u8, j as u8]).unwrap();
+                    }
+                }
+                let a = offer(&src);
+                let a = std::path::Path::new(a.trim_end());
+                assert_eq!(fs::read_dir(a.join("empty")).unwrap().count(), 0);
+                assert!(fs::read(a.join("zero")).unwrap().is_empty());
+                for i in 0..100 {
+                    for j in 0..100 {
+                        assert_eq!(
+                            fs::read(a.join(format!("{i}/{j}"))).unwrap(),
+                            [i as u8, j as u8]
+                        );
+                    }
+                }
+                assert!(ctrl.clipboard_progress().complete());
+            } else if case == "markers" || case == "legacy" || case == "full" {
+                let file = fs::File::create(&src).unwrap();
+                for size in [1, 100, 1024, 2048, 4096, 5120, 10240] {
+                    let pos = size * mib;
+                    file.set_len(pos).unwrap();
+                    file.write_all_at(&pos.to_le_bytes(), pos - 8).unwrap();
+                    if case == "legacy" && size == 2048 {
+                        assert_eq!(offer(&src), "!huge");
+                        break;
+                    }
+                    if case == "full" && size != 10240 {
+                        continue;
+                    }
+                    let path = offer(&src);
+                    let path = std::path::Path::new(path.trim_end());
+                    let received = fs::File::open(path).unwrap();
+                    assert_eq!(received.metadata().unwrap().len(), pos);
+                    let mut buf = [0; 8];
+                    received.read_exact_at(&mut buf, pos - 8).unwrap();
+                    assert_eq!(buf, pos.to_le_bytes());
+                    eprintln!("marker {size} MiB OK");
+                    if case == "full" {
+                        let dest = root.path().join("received");
+                        let mut out = fs::File::create(&dest).unwrap();
+                        let mut input = std::io::BufReader::with_capacity(
+                            1 << 20,
+                            fs::File::open(path).unwrap(),
+                        );
+                        assert_eq!(std::io::copy(&mut input, &mut out).unwrap(), pos);
+                        eprintln!("full copy {:?} ", start.elapsed());
+                        let hash = |path: &std::path::Path| {
+                            let result = std::process::Command::new("sha256sum")
+                                .arg(path)
+                                .output()
+                                .unwrap();
+                            assert!(result.status.success());
+                            String::from_utf8(result.stdout).unwrap()[..64].to_owned()
+                        };
+                        let digest = hash(&dest);
+                        assert_eq!(hash(&src), digest);
+                        eprintln!("SHA-256 {digest}");
+                        assert!(ctrl.clipboard_progress().complete());
+                    }
+                }
+            } else {
+                let count: usize = case.parse().unwrap();
+                fs::create_dir(&src).unwrap();
+                for i in 0..count {
+                    fs::write(src.join(i.to_string()), i.to_le_bytes()).unwrap();
+                }
+                let transfer = Instant::now();
+                let path = offer(&src);
+                let path = std::path::Path::new(path.trim_end());
+                eprintln!("offer {count} {:?}", transfer.elapsed());
+                let mut seen = std::collections::HashSet::new();
+                for entry in fs::read_dir(path).unwrap() {
+                    let entry = entry.unwrap();
+                    let n = entry
+                        .file_name()
+                        .to_str()
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    assert!(n < count && seen.insert(n));
+                    assert_eq!(fs::read(entry.path()).unwrap(), n.to_le_bytes());
+                }
+                assert_eq!(seen.len(), count);
+                assert!(ctrl.clipboard_progress().complete());
+                eprintln!("transfer {count} {:?}", transfer.elapsed());
+            }
+            eprintln!("case {case} {:?}", start.elapsed());
+        }
+        ctrl.stop();
+        while !matches!(rx.recv_timeout(timeout).unwrap(), Event::Ended { .. }) {}
     }
 
     #[test]

@@ -1,4 +1,19 @@
 fn main() {
+    println!("cargo:rerun-if-changed=native/clipboard_limits.h");
+    let mut constants = String::new();
+    for line in include_str!("native/clipboard_limits.h").lines() {
+        if let Some(def) = line.strip_prefix("#define RDPM_") {
+            let (name, value) = def.split_once(' ').unwrap();
+            if let Ok(limit) = value.parse::<usize>() {
+                constants.push_str(&format!("pub const {name}: usize = {limit};\n"));
+            }
+        }
+    }
+    std::fs::write(
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("clipboard_limits.rs"),
+        constants,
+    )
+    .unwrap();
     println!("cargo:rerun-if-changed=native/rdp_bridge.c");
     println!("cargo:rerun-if-changed=native/rdp_bridge.h");
     println!("cargo:rerun-if-changed=native/wayland_scale.c");

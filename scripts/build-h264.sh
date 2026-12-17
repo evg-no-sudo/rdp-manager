@@ -30,8 +30,9 @@ patch="$root/patches/freerdp-clipboard-mounts.patch"
 resize_patch="$root/patches/freerdp-xrdp-reactivation.patch"
 sspi_patch="$root/patches/winpr-sspi-context-buffers.patch"
 logon_patch="$root/patches/freerdp-xrdp-early-logon.patch"
-git -C "$source_dir" apply "$patch" "$resize_patch" "$sspi_patch" "$logon_patch"
-trap 'git -C "$source_dir" apply -R "$patch" "$resize_patch" "$sspi_patch" "$logon_patch"' EXIT
+index_patch="$root/patches/freerdp-clipboard-index.patch"
+git -C "$source_dir" apply "$patch" "$resize_patch" "$sspi_patch" "$logon_patch" "$index_patch"
+trap 'git -C "$source_dir" apply -R "$patch" "$resize_patch" "$sspi_patch" "$logon_patch" "$index_patch"' EXIT
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
     -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH='$ORIGIN' \

@@ -72,11 +72,26 @@ static BOOL gfx_paint(Fixture* fixture){
     fprintf(fixture->log,"GFX_BEGIN\n");fflush(fixture->log);
     fixture->end_at=GetTickCount64()+200;return TRUE;
 }
+static UINT echo_range(CliprdrServerContext* clip, const CLIPRDR_FILE_CONTENTS_REQUEST* req) {
+    static unsigned reads, sizes;
+    const char* test = getenv("RDP_MANAGER_TEST_FILES");
+    if (req->dwFlags == FILECONTENTS_RANGE) {
+        reads++;
+        if (test && strcmp(test, "disconnect") == 0 && reads == 16) _exit(0);
+        if (getenv("RDP_MANAGER_TEST_DELAY")) Sleep(5);
+    } else sizes++;
+    if (reads == 1 || reads % 1000 == 0) {
+        fprintf(stderr, "ranges=%u sizes=%u block=%u\n", reads, sizes, req->cbRequested);
+    }
+    return clip->ServerFileContentsRequest(clip, req);
+}
 static UINT request_client_text(CliprdrServerContext* clip, const CLIPRDR_FORMAT_LIST* list)
 {
-    CLIPRDR_FORMAT_LIST_RESPONSE ack = { .common.msgFlags = CB_RESPONSE_OK };
+    CLIPRDR_FORMAT_LIST_RESPONSE ack = { .common = { .msgType = CB_FORMAT_LIST_RESPONSE, .msgFlags = CB_RESPONSE_OK } };
     UINT rc = clip->ServerFormatListResponse(clip, &ack);
     if (rc) return rc;
+    if (getenv("RDP_MANAGER_TEST_FILES"))
+        return list->numFormats ? clip->ServerFormatList(clip, list) : CHANNEL_RC_OK;
     for (UINT32 i = 0; i < list->numFormats; i++) {
         if (list->formats[i].formatId == CF_UNICODETEXT) {
             CLIPRDR_FORMAT_DATA_REQUEST request = { .requestedFormatId = CF_UNICODETEXT };
@@ -159,7 +174,7 @@ int main(int argc,char** argv){
         peer->PostConnect=active;peer->Activate=active;
         peer->context->input->MouseEvent=mouse;peer->context->input->KeyboardEvent=keyboard;peer->context->input->UnicodeKeyboardEvent=unicode_key;
         if(ok)ok=peer->Initialize(peer);
-        UINT64 deadline=GetTickCount64()+20000;int previous_state=-1;
+        UINT64 deadline=GetTickCount64()+(getenv("RDP_MANAGER_TEST_FILES") ? 1800000 : 20000);int previous_state=-1;
         CliprdrServerContext* clip = NULL;
         while(ok&&GetTickCount64()<deadline){
             HANDLE handles[64]={0};DWORD count=peer->GetEventHandles(peer,handles,60);if(!count)break;
@@ -177,6 +192,16 @@ int main(int argc,char** argv){
                 clip->ClientFormatList = request_client_text;
                 clip->ClientFormatDataResponse = receive_client_text;
                 clip->ClientFormatDataRequest = send_server_text;
+                /* Bounce the offer and range requests back through real CLIPRDR. */
+                if (getenv("RDP_MANAGER_TEST_FILES")) {
+                    clip->streamFileClipEnabled = TRUE;
+                    clip->hasHugeFileSupport = !getenv("RDP_MANAGER_TEST_LEGACY");
+                    clip->fileClipNoFilePaths = TRUE;
+                    clip->ClientFormatDataResponse = clip->ServerFormatDataResponse;
+                    clip->ClientFormatDataRequest = clip->ServerFormatDataRequest;
+                    clip->ClientFileContentsRequest = echo_range;
+                    clip->ClientFileContentsResponse = clip->ServerFileContentsResponse;
+                }
                 if (clip->Start(clip) != CHANNEL_RC_OK) break;
             }
             if (clipboard_test && !WTSVirtualChannelManagerCheckFileDescriptor(vcm)) break;

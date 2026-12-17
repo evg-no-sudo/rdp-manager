@@ -83,6 +83,12 @@ Run sync manually or enable it once at startup. If you edit a profile on two com
 
 Saved RDP and gateway passwords stay in your computer’s Secret Service. Sync files and exported bundles exclude them.
 
+### RC10 test build
+
+A selection can contain up to 16,384 items. Each folder counts, including subfolders. Files of 2 GiB or more require server support. If the server lacks it, the client rejects the entire selection and explains how to use a shared folder instead.
+
+Hover over a tab to check outgoing bytes and speed. You can cancel the outgoing transfer. Your file manager shows progress for incoming files. [Test results and limitations](docs/CLIPBOARD.en.md).
+
 ## Files, audio and devices
 
 - Copy text, files and folders in either direction, including between sessions. The tab shows transfer progress. If xrdp rejects nested folders, send an archive or set up a shared folder in the profile.

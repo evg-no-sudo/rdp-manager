@@ -8,7 +8,7 @@ typedef int (*RdpFrame)(void*, const uint8_t*, uint32_t, uint32_t, uint32_t);
 enum { RDP_CERT_CHANGED = 1, RDP_CERT_GATEWAY = 2 };
 typedef int (*RdpCertificate)(void*, int, const char*, uint16_t, const char*, const char*, const char*, const char*, const char*);
 typedef void (*RdpClipboard)(void*, const char*);
-typedef struct { const char* source; const char* remote_name; uint64_t size; int directory; } RdpClipboardFile;
+typedef struct { const char* source; const char* remote_name; uint64_t size; int directory; uint64_t identity[6]; } RdpClipboardFile;
 int rdp_manager_initialize(void);
 const char* rdp_manager_build_config(void);
 RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
@@ -23,7 +23,7 @@ int rdp_manager_connect(RdpBridge*);
 int rdp_manager_poll(RdpBridge*);
 int rdp_manager_clipboard_complete(const RdpBridge*);
 uint64_t rdp_manager_clipboard_bytes(const RdpBridge*);
-void rdp_manager_clipboard_progress(RdpBridge*, uint64_t*, uint64_t*, int*, int*);
+void rdp_manager_clipboard_progress(RdpBridge*, uint64_t*, uint64_t*, int*, int*, uint32_t*);
 void rdp_manager_graphics_stats(RdpBridge*, char*, size_t);
 int rdp_manager_input(RdpBridge*, uint32_t kind, uint16_t flags, uint16_t a, uint16_t b);
 /* Thread-safe cancellation; wakes an active poll or aborts a pending connect. */

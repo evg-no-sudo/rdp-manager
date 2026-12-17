@@ -4,6 +4,10 @@
 
 RC9 is available on **Beta**. We’re collecting feedback and fixing critical issues until December 24, 2026. We’ll then decide whether 1.0.0 is ready for Stable. There’s no release date yet.
 
+## RC10 in testing
+
+We built a [test version with the updated file clipboard](docs/CLIPBOARD.en.md). Before publishing, we plan to copy a large file end to end with LuRDP 137 and Nemo, test KRdp and check reconnections across FUSE versions.
+
 ## Before 1.0.0
 
 - [ ] Review new GitHub reports and retest issues we can reproduce on RC9.
@@ -33,7 +37,7 @@ RC9 is available on **Beta**. We’re collecting feedback and fixing critical is
 
 ## After 1.0.0
 
-- **File transfers.** Tabs already show progress. We’d like to add speed, completion status and cancellation for each transfer. We’ll also investigate why transfers between Windows RDS and xrdp are noticeably slower in one direction.
+- **File transfers.** Measure latency between Windows RDS and xrdp in both directions. Test bounded parallel requests for small files and measure frame rates during a transfer.
 - **Graphics.** Compare input latency and H.264 hardware decoding on Intel, AMD and NVIDIA. [Performance tests](docs/PERFORMANCE.md)
 - **Devices and sign-in.** Test reinserting physical PC/SC tokens, printing through CUPS and microphone input on Windows RDS. Explore direct USB redirection and ticket-based Kerberos sign-in without joining the computer to a domain.
 - **Sync.** Local folders already support encrypted bundles. We’d like to add the same two-way sync available over WebDAV and SFTP, then assess SMB.
