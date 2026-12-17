@@ -14,15 +14,76 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+fn legacy_scale((w, h): (i32, i32), (pw, ph): (i32, i32), reported: u16) -> u16 {
+    if w <= 0 || h <= 0 || pw <= 0 || ph <= 0 {
+        return reported;
+    }
+    let ratio = f64::from(pw) / f64::from(w);
+    let scale = (100. * ratio).round() as u16;
+    if (100..=reported).contains(&scale) && (ratio * f64::from(h) - f64::from(ph)).abs() <= 3.0 {
+        scale
+    } else {
+        reported
+    }
+}
+
+#[test]
+fn legacy_fractional_outputs() {
+    for (logical, expected) in [
+        ((2304, 1440), 125),
+        ((1920, 1200), 150),
+        ((1646, 1029), 175),
+        ((1440, 900), 200),
+        ((2304, 900), 200),
+    ] {
+        assert_eq!(legacy_scale(logical, (2880, 1800), 200), expected);
+    }
+    assert_eq!(legacy_scale((1920, 1080), (0, 0), 200), 200);
+}
+
 fn desktop_scale(widget: &impl IsA<gtk::Widget>) -> u16 {
-    let factor = widget
-        .native()
-        .and_then(|native| native.surface())
-        .map_or_else(
-            || f64::from(widget.scale_factor()),
-            |surface| surface.scale(),
-        );
-    (factor * 100.0).round().clamp(100.0, 500.0) as u16
+    let Some(surface) = widget.native().and_then(|native| native.surface()) else {
+        return widget.scale_factor().clamp(1, 5) as u16 * 100;
+    };
+    let reported = (surface.scale() * 100.).round().clamp(100., 500.) as u16;
+    let display = surface.display();
+    if reported < 200 || reported % 100 != 0 || display.type_().name() != "GdkWaylandDisplay" {
+        return reported;
+    }
+    let Some(monitor) = display.monitor_at_surface(&surface) else {
+        return reported;
+    };
+    let Some(connector) = monitor.connector() else {
+        return reported;
+    };
+    let rect = monitor.geometry();
+    let logical = (rect.width(), rect.height());
+    // Avoid a Wayland roundtrip on the GTK thread or on every frame.
+    type Key = (glib::GString, (i32, i32), u16);
+    thread_local! {
+        static MODES: RefCell<std::collections::HashMap<Key,u16>>=RefCell::default();
+    }
+    let key = (connector, logical, reported);
+    MODES.with_borrow_mut(|cache|{
+        if let Some(scale)=cache.get(&key) {return *scale;}
+        cache.insert(key.clone(),reported);
+        let name=std::ffi::CString::new(key.0.as_bytes()).unwrap();
+        glib::MainContext::default().spawn_local(async move {
+            let mode=gtk::gio::spawn_blocking(move||{
+                unsafe extern "C" {fn rdpm_legacy_mode(name:*const std::ffi::c_char,w:*mut i32,h:*mut i32);}
+                let (mut width,mut height)=(0,0);
+                // SAFETY: name and both writable integers remain valid for this call.
+                unsafe {rdpm_legacy_mode(name.as_ptr(),&mut width,&mut height);}
+                (width,height)
+            }).await.unwrap_or_default();
+            let scale=legacy_scale(logical,mode,reported);
+            if std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some() {
+                eprintln!("[rdp-scale] logical={logical:?} mode={mode:?} reported={reported} scale={scale}");
+            }
+            MODES.with_borrow_mut(|cache|cache.insert(key,scale));
+        });
+        reported
+    })
 }
 
 fn message(label: &gtk::Label, text: &str, success: bool) {

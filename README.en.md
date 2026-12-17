@@ -105,6 +105,8 @@ The client is written in Rust. It uses GTK4 and libadwaita for the interface and
 
 To build RC8, [use the v1.0.0-rc.8 tag](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.8). You’ll need Rust and Cargo, pkg-config, and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib.
 
+Building the current branch also requires Wayland Client ≥ 1.20 (`libwayland-dev`).
+
 ```sh
 cargo build --locked
 cargo test --locked

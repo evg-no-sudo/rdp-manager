@@ -105,6 +105,8 @@ chmod +x rdp-manager_1.0.0-rc.8_x86_64.AppImage &&
 
 Для сборки именно RC8 [скачайте исходники по тегу v1.0.0-rc.8](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.8). Понадобятся Rust и Cargo, pkg-config и пакеты для разработки GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL и zlib.
 
+Для сборки текущей ветки нужен также Wayland Client ≥ 1.20 (`libwayland-dev`).
+
 ```sh
 cargo build --locked
 cargo test --locked

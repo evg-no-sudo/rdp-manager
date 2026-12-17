@@ -1078,5 +1078,48 @@ mod tests {
         assert_eq!(b.profiles().unwrap().len(), 1);
         assert!(fetch(&a).plan.changes().is_empty());
         assert!(fetch(&b).plan.changes().is_empty());
+        if let (Transport::WebDav(dav), Some(signal)) =
+            (open(), std::env::var_os("RDPM_QA_INTERRUPT_FILE"))
+        {
+            for stage in ["partial", "lost_reply", "lost_claim", "lost_move"] {
+                let uid = add(&a, stage).uid;
+                let pending = fetch(&a);
+                let before = a.sync_local(&source).unwrap();
+                let original = dav.read_sync().unwrap().unwrap();
+                std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&signal)
+                    .and_then(|mut file| std::io::Write::write_all(&mut file, stage.as_bytes()))
+                    .unwrap();
+                assert!(pending.publish(BTreeMap::new()).is_err());
+                assert!(before == a.sync_local(&source).unwrap());
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                assert!(!std::path::Path::new(&signal).exists());
+                let current = dav.read_sync().unwrap().unwrap();
+                if stage == "lost_move" {
+                    assert!(current.1 != original.1);
+                } else {
+                    assert!(
+                        current == original,
+                        "previous WebDAV file changed at {stage}"
+                    );
+                }
+                println!("{} interrupted. Local and remote state verified.", stage);
+                apply(&a, fetch(&a));
+                apply(&b, fetch(&b));
+                assert_eq!(
+                    b.profiles()
+                        .unwrap()
+                        .iter()
+                        .filter(|p| p.uid == uid)
+                        .count(),
+                    1
+                );
+                assert!(fetch(&a).plan.changes().is_empty());
+                assert!(fetch(&b).plan.changes().is_empty());
+                println!("{} recovered without duplication.", stage);
+            }
+        }
     }
 }

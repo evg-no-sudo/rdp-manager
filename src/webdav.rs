@@ -534,6 +534,14 @@ fn parse_entries<T>(
     Ok(result)
 }
 
+fn sync_conflict() -> String {
+    tr!(
+        "Другой клиент обновляет или уже изменил файл. Повторите синхронизацию.",
+        "Another client is updating the file or has changed it. Retry sync."
+    )
+    .into()
+}
+
 impl Dav {
     fn sync_url(&self) -> Url {
         self.base
@@ -542,8 +550,12 @@ impl Dav {
     }
 
     pub fn read_sync(&self) -> Result<Option<(String, Vec<u8>)>> {
+        self.read_at(self.sync_url())
+    }
+
+    fn read_at(&self, url: Url) -> Result<Option<(String, Vec<u8>)>> {
         let response = self
-            .request(Method::GET, self.sync_url())
+            .request(Method::GET, url)
             .header("Cache-Control", "no-cache")
             .send()
             .map_err(network_error)?;
@@ -571,23 +583,91 @@ impl Dav {
         }
     }
 
+    fn move_sync(&self, from: Url, to: &Url, replace: Option<&str>) -> Result<()> {
+        let mut req = self
+            .request(Method::from_bytes(b"MOVE").unwrap(), from)
+            .header("Destination", to.as_str())
+            .header("Overwrite", if replace.is_some() { "T" } else { "F" });
+        if let Some(tag) = replace {
+            // If-Match on MOVE would refer to the source, not the destination.
+            req = req.header("If", format!("<{to}> ([{tag}])"));
+        }
+        let status = req.send().map_err(network_error)?.status();
+        match status {
+            StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::PRECONDITION_FAILED | StatusCode::LOCKED | StatusCode::CONFLICT => {
+                Err(sync_conflict())
+            }
+            _ => Err(status_error(status)),
+        }
+    }
+
     pub fn write_sync(&self, tag: Option<&str>, bytes: Vec<u8>) -> Result<()> {
-        let request = self
-            .request(Method::PUT, self.sync_url())
-            .header("Content-Type", "application/octet-stream");
-        let request = match tag {
-            Some(tag) => request.header("If-Match", tag),
-            None => request.header("If-None-Match", "*"),
-        };
-        let response = request.body(bytes).send().map_err(network_error)?;
-        match response.status() {
-            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
-            StatusCode::PRECONDITION_FAILED => Err(tr!(
-                "Данные на сервере изменились. Повторите синхронизацию.",
-                "Remote data changed. Sync again."
-            )
-            .into()),
-            status => Err(status_error(status)),
+        let tmp = self
+            .base
+            .join(&format!(
+                "rdp-upload-{}.tmp",
+                gtk::glib::uuid_string_random()
+            ))
+            .unwrap();
+        let pending = self.base.join("rdp-sync-v1.pending").unwrap();
+        let uploaded = self
+            .request(Method::PUT, tmp.clone())
+            .header("Content-Type", "application/octet-stream")
+            .header("If-None-Match", "*")
+            .body(bytes.clone())
+            .send()
+            .map_err(network_error);
+        if matches!(&uploaded,Ok(r) if r.status()==StatusCode::PRECONDITION_FAILED) {
+            return Err(sync_conflict());
+        }
+        let acquired = (|| {
+            let status = uploaded?.status();
+            if !matches!(
+                status,
+                StatusCode::CREATED | StatusCode::OK | StatusCode::NO_CONTENT
+            ) {
+                return Err(status_error(status));
+            }
+            let (_, staged) = self.read_at(tmp.clone())?.ok_or_else(sync_conflict)?;
+            if staged != bytes {
+                return Err(tr!(
+                    "Не удалось проверить загруженный файл. Синхронизация остановлена.",
+                    "Could not verify the uploaded file. Sync stopped."
+                )
+                .into());
+            }
+            // Only one writer can claim this name. Moving it to the final name
+            // releases the reservation in the same server operation.
+            self.move_sync(tmp.clone(), &pending, None)
+        })();
+        if let Err(e) = acquired {
+            let _ = self.request(Method::DELETE, tmp).send();
+            self.remove_own_pending(pending, &bytes);
+            return Err(e);
+        }
+        let result = (|| {
+            let current = self.read_sync()?;
+            if current.as_ref().map(|(etag, _)| etag.as_str()) != tag {
+                return Err(sync_conflict());
+            }
+            self.move_sync(pending.clone(), &self.sync_url(), tag)
+        })();
+        if result.is_err() {
+            self.remove_own_pending(pending, &bytes);
+        }
+        result
+    }
+
+    fn remove_own_pending(&self, pending: reqwest::Url, bytes: &[u8]) {
+        // A reply may be lost after the MOVE. Never delete another writer's upload.
+        if let Ok(Some((etag, data))) = self.read_at(pending.clone()) {
+            if data == bytes {
+                let _ = self
+                    .request(Method::DELETE, pending)
+                    .header("If-Match", etag)
+                    .send();
+            }
         }
     }
 }

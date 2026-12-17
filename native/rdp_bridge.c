@@ -90,6 +90,7 @@ struct RdpBridge {
     RdpgfxClientContext* gfx;
     DispClientContext* disp;
     BOOL disp_ready, layout_pending;
+    UINT64 layout_retry_at;
     UINT64 disp_max_area;
     UINT32 desired_width, desired_height, sent_width, sent_height, desired_scale, sent_scale, resize_requests;
     pcRdpgfxStartFrame gfx_start;
@@ -184,10 +185,19 @@ static void fit_display_area(UINT32* width, UINT32* height, UINT64 limit) {
 static void send_desktop_size(RdpBridge* bridge) {
     EnterCriticalSection(&bridge->graphics_lock);
     UINT32 w = bridge->desired_width, h = bridge->desired_height;
-    if (bridge->disp && bridge->disp_ready && bridge->layout_pending && w && h) {
+    // Some xrdp versions accept a layout before their desktop is ready.
+    // Retry once, only if the framebuffer still has the wrong dimensions.
+    BOOL retry = FALSE;
+    if (bridge->layout_retry_at && GetTickCount64() >= bridge->layout_retry_at) {
+        bridge->layout_retry_at = 0;
+        rdpGdi *gdi = bridge->instance->context->gdi;
+        retry = gdi && ((UINT32)gdi->width != bridge->sent_width ||
+                        (UINT32)gdi->height != bridge->sent_height);
+    }
+    if (bridge->disp && bridge->disp_ready && (bridge->layout_pending || retry) && w && h) {
         bridge->layout_pending = FALSE;
         fit_display_area(&w, &h, bridge->disp_max_area);
-        if (w != bridge->sent_width || h != bridge->sent_height || bridge->desired_scale != bridge->sent_scale) {
+        if (retry || w != bridge->sent_width || h != bridge->sent_height || bridge->desired_scale != bridge->sent_scale) {
             DISPLAY_CONTROL_MONITOR_LAYOUT monitor = {0};
             monitor.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
             monitor.Width = w; monitor.Height = h;
@@ -196,6 +206,7 @@ static void send_desktop_size(RdpBridge* bridge) {
             monitor.DesktopScaleFactor = bridge->desired_scale;
             monitor.DeviceScaleFactor = device_scale(bridge->desired_scale);
             if (bridge->disp->SendMonitorLayout(bridge->disp, 1, &monitor) == CHANNEL_RC_OK) {
+                bridge->layout_retry_at = retry ? 0 : GetTickCount64() + 1800;
                 bridge->resize_requests++;
                 bridge->sent_width = w;
                 bridge->sent_height = h;
@@ -730,7 +741,7 @@ static void channel_disconnected(void* context, const ChannelDisconnectedEventAr
         bridge->requested_format = bridge->offered_format = 0;
     }
     EnterCriticalSection(&bridge->graphics_lock);
-    if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) { bridge->disp = NULL; bridge->disp_ready = FALSE; }
+    if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) { bridge->disp = NULL; bridge->layout_retry_at = 0; bridge->disp_ready = FALSE; }
     if (strcmp(event->name, RDPGFX_DVC_CHANNEL_NAME) == 0 && bridge->gfx) {
         if (ctx->gdi) gdi_graphics_pipeline_uninit(ctx->gdi, bridge->gfx);
         bridge->gfx = NULL;

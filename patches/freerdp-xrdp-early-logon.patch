@@ -1,0 +1,47 @@
+--- a/channels/rdpdr/client/rdpdr_main.c
++++ b/channels/rdpdr/client/rdpdr_main.c
+@@ -1781,7 +1781,10 @@
+ 	{
+ 		if (announce)
+ 		{
+-			const UINT error = rdpdr_send_device_list_announce_request(rdpdr, FALSE);
++			const BOOL loggedOn = rdpdr->earlyLogon &&
++			                      (rdpdr->serverExtendedPDU & RDPDR_USER_LOGGEDON_PDU);
++			rdpdr->earlyLogon = FALSE;
++			const UINT error = rdpdr_send_device_list_announce_request(rdpdr, loggedOn);
+ 			if (error)
+ 			{
+ 				WLog_Print(rdpdr->log, WLOG_ERROR,
+@@ -1820,6 +1823,14 @@
+ 
+ 		if (component == RDPDR_CTYP_CORE)
+ 		{
++			/* xrdp 0.9 sends USER_LOGGEDON before SERVER_CAPABILITY.
++			 * Defer it until both the capabilities and client ID are confirmed. */
++			if ((packetId == PAKID_CORE_USER_LOGGEDON) && !rdpdr->haveServerCaps &&
++			    (rdpdr->state == RDPDR_CHANNEL_STATE_NAME_REQUEST))
++			{
++				rdpdr->earlyLogon = TRUE;
++				return CHANNEL_RC_OK;
++			}
+ 			if (!rdpdr_check_channel_state(rdpdr, packetId))
+ 				return CHANNEL_RC_OK;
+ 
+@@ -1828,6 +1839,7 @@
+ 				case PAKID_CORE_SERVER_ANNOUNCE:
+ 					rdpdr->haveClientId = FALSE;
+ 					rdpdr->haveServerCaps = FALSE;
++					rdpdr->earlyLogon = FALSE;
+ 					if ((error = rdpdr_process_server_announce_request(rdpdr, s)))
+ 					{
+ 					}
+--- a/channels/rdpdr/client/rdpdr_main.h
++++ b/channels/rdpdr/client/rdpdr_main.h
+@@ -114,6 +114,7 @@
+ 	BOOL capabilities[6];
+ 	BOOL haveClientId;
+ 	BOOL haveServerCaps;
++	BOOL earlyLogon;
+ 
+ 	RdpdrClientContext context;
+ 	BOOL clearing;
