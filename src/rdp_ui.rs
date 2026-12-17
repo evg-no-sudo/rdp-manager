@@ -1177,6 +1177,16 @@ fn open(
                     picture.grab_focus();
                     capture.set_sensitive(true);
                     capture.set_active(capture_default);
+                    rdp_input::sync_locks(&picture, &control);
+                    // xrdp can reset the initial toggle state during desktop login.
+                    // Read the current keyboard again, never replay a stale value.
+                    let view = picture.downgrade();
+                    let sender = std::sync::Arc::downgrade(&control);
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        if let (Some(picture), Some(control)) = (view.upgrade(), sender.upgrade()) {
+                            rdp_input::sync_locks(&picture, &control);
+                        }
+                    });
                     let sender = clipboard_sender.clone();
                     let expected = expected_on_connect.clone();
                     offer_clipboard(&session_clipboard, sender, expected);

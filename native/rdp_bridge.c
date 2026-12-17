@@ -1148,6 +1148,7 @@ int rdp_manager_input(RdpBridge* bridge, uint32_t kind, uint16_t flags, uint16_t
         }
         case 4: return freerdp_input_send_keyboard_pause_event(input);
         case 5: return freerdp_input_send_focus_in_event(input, flags);
+        case 7: return freerdp_input_send_synchronize_event(input, flags);
         case 6:
             if (flags < 100 || flags > 500 || a < 200 || b < 200 || a > 8192 || b > 8192 || (UINT64)a*b > 16777216) return 1;
             EnterCriticalSection(&bridge->graphics_lock);

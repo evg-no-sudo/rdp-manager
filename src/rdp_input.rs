@@ -136,6 +136,50 @@ fn point(picture: &gtk::Picture, x: f64, y: f64, size: (u32, u32)) -> Option<(u1
     )
 }
 
+fn lock_flags(scroll: bool, num: bool, caps: bool) -> u16 {
+    u16::from(scroll) | (u16::from(num) << 1) | (u16::from(caps) << 2)
+}
+
+fn keyboard_locks(widget: &impl IsA<gtk::Widget>) -> Option<u16> {
+    let keyboard = widget.display().default_seat()?.keyboard()?;
+    Some(lock_flags(
+        keyboard.is_scroll_locked(),
+        keyboard.is_num_locked(),
+        keyboard.is_caps_locked(),
+    ))
+}
+
+// Let GDK apply pending modifier updates before reading the keyboard.
+pub fn sync_locks(picture: &gtk::Picture, control: &Arc<Control>) {
+    let weak = picture.downgrade();
+    let sender = Arc::downgrade(control);
+    glib::idle_add_local_once(move || {
+        let (Some(picture), Some(sender)) = (weak.upgrade(), sender.upgrade()) else {
+            return;
+        };
+        if picture.is_mapped()
+            && picture.is_sensitive()
+            && picture.has_focus()
+            && picture
+                .root()
+                .and_downcast::<gtk::Window>()
+                .is_some_and(|w| w.is_active())
+        {
+            if let Some(flags) = keyboard_locks(&picture) {
+                if std::env::var_os("RDP_MANAGER_TRACE_LOCKS").is_some() {
+                    eprintln!("[rdp-locks] num_lock={}", flags & 2 != 0);
+                }
+                sender.send(Input {
+                    kind: 7,
+                    flags,
+                    a: 0,
+                    b: 0,
+                });
+            }
+        }
+    });
+}
+
 fn update_capture(
     picture: &gtk::Picture,
     captured: &Rc<RefCell<Option<gdk::Toplevel>>>,
@@ -287,9 +331,21 @@ pub fn attach(
     let sender = control.clone();
     let held = pressed.clone();
     let input = im.clone();
+    let weak_picture = picture.downgrade();
     keys.connect_key_released(move |controller, _, identity, _| {
         if let Some(code) = held.borrow_mut().remove(&identity) {
             sender.send(Input::scan(code, false, false));
+            if code == 69 {
+                // xrdp injects the scancode asynchronously. Sending the lock
+                // mask in the same batch can toggle Num Lock twice.
+                let picture = weak_picture.clone();
+                let control = Arc::downgrade(&sender);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
+                    if let (Some(picture), Some(sender)) = (picture.upgrade(), control.upgrade()) {
+                        sync_locks(&picture, &sender);
+                    }
+                });
+            }
         } else if release_mode
             .upgrade()
             .is_some_and(|button| button.is_active())
@@ -406,6 +462,7 @@ pub fn attach(
     let input = im.clone();
     let sender = control.clone();
     let refresh_capture = {
+        let sender = control.clone();
         let button = capture.downgrade();
         let picture = picture.downgrade();
         let captured = captured.clone();
@@ -414,6 +471,7 @@ pub fn attach(
                 return;
             };
             update_capture(&picture, &captured, button.is_active());
+            sync_locks(&picture, &sender);
         }
     };
     let refresh_on_focus = refresh_capture.clone();
@@ -442,15 +500,9 @@ pub fn attach(
     });
     focus.connect_enter(move |controller| {
         input.focus_in();
-        let flags = controller
-            .widget()
-            .and_then(|widget| widget.display().default_seat())
-            .and_then(|seat| seat.keyboard())
-            .map_or(0, |keyboard| {
-                u16::from(keyboard.is_scroll_locked())
-                    | (u16::from(keyboard.is_num_locked()) << 1)
-                    | (u16::from(keyboard.is_caps_locked()) << 2)
-            });
+        let Some(flags) = controller.widget().and_then(|w| keyboard_locks(&w)) else {
+            return;
+        };
         sender.send(Input {
             kind: 5,
             flags,
@@ -490,6 +542,17 @@ pub fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn num_lock_sync_preserves_other_lock_bits() {
+        for scroll in [false, true] {
+            for caps in [false, true] {
+                let off = lock_flags(scroll, false, caps);
+                assert_eq!(off & 2, 0);
+                assert_eq!(lock_flags(scroll, true, caps), off | 2);
+            }
+        }
+        assert_eq!(special(gdk::Key::Num_Lock), Some(69));
+    }
     #[test]
     fn logical_key_mapping_does_not_depend_on_x11_hardware_codes() {
         assert!(stale_modifier(56, gdk::ModifierType::empty()));
