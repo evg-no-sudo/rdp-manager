@@ -26,9 +26,24 @@ Hover over the outgoing progress bar on the tab to see item count, bytes, percen
 - Tested the LuRDP file module from the test checkout with a simulated local agent. Verified 10,000 files in each direction. For 1 and 100 MiB and 1, 2, 4, 5 and 10 GiB files this test checked markers only.
 - Windows 11 and Debian 12 xrdp VMs handled 8 MiB transfers with a redirected drive for the return path. A 2 MiB xrdp → FUSE → Windows Explorer relay passed SHA-256 verification. Both VMs handled five resolution changes from 720p to 4K. Separate GTK tests ran on Xvfb and Weston.
 
+### LuRDP 137 and Nemo
+
+We ran the RC10 AppImage with `--appimage-extract-and-run` on Linux Mint 27 in an isolated X11 session with Nemo 6.8.7. The KVM guest ran Ubuntu 24.04, Cinnamon 6.0.4, Nemo 6.0.2 and LuRDP 0.1.0-137 in seat0 mode. We used Ctrl+C and Ctrl+V in Nemo without a redirected drive.
+
+The sparse source contained 256 random bytes per MiB and a marker at the end. Both copies were fully allocated files of 10,737,418,240 bytes. The source, VM copy and returned copy shared this SHA-256 hash.
+
+`df1c73f21fe0f1ea67ec5f6fceed74893f2d704910a7eee2e9d3c975a6f5b76f`
+
+| Direction | Time | Mean throughput |
+|---|---:|---:|
+| Mint → LuRDP | 49.3 s | 207.8 MiB/s |
+| LuRDP → Mint | 115.6 s | 88.5 MiB/s |
+
+Times are estimates from destination birth time and final metadata change, excluding hashing. This was one run over a local virtual bridge. The tab showed outgoing progress and a cancel button. Nemo showed progress in both directions.
+
 ## 4. Remaining gaps
 
-The available host runs LuRDP 135. A full LuRDP 137 and Nemo session, 10 GiB over Windows, KRdp and WAN, physical GPUs, audio and tokens still need testing. Programmatic session control does not cover every tab interaction. We verified frame dimensions only, without measuring physical DPI or frame rate. Crash cleanup was tested with standard mounts under /tmp. Other FUSE versions and custom TMPDIR settings need coverage.
+Transfers of 10 GiB over Windows, KRdp and WAN, physical GPUs, audio and tokens still need testing. Programmatic session control does not cover every tab interaction. We verified frame dimensions only, without measuring physical DPI or frame rate. Crash cleanup was tested with standard mounts under /tmp. Other FUSE versions and custom TMPDIR settings need coverage.
 
 Progress tracks unique bytes served. It cannot confirm remote disk writes or infer completion for empty folders and zero-byte files.
 

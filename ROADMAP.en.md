@@ -6,7 +6,7 @@ RC9 is available on **Beta**. We’re collecting feedback and fixing critical is
 
 ## RC10 in testing
 
-We built a [test version with the updated file clipboard](docs/CLIPBOARD.en.md). Before publishing, we plan to copy a large file end to end with LuRDP 137 and Nemo, test KRdp and check reconnections across FUSE versions.
+We built a [test version with the updated file clipboard](docs/CLIPBOARD.en.md). We copied 10 GiB in both directions with LuRDP 137 and Nemo and verified all three SHA-256 hashes. Next we will test KRdp and reconnections across FUSE versions.
 
 ## Before 1.0.0
 
