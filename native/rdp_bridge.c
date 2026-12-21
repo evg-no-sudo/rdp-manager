@@ -1391,13 +1391,15 @@ int rdp_manager_clipboard_complete(const RdpBridge* bridge) {
     return atomic_load(&bridge->clipboard_complete);
 }
 
-void rdp_manager_clipboard_progress(RdpBridge* bridge, uint64_t* sent, uint64_t* total,
-                                    int* started, int* failed, uint32_t* count) {
-    if (!TryEnterCriticalSection(&bridge->clipboard_lock)) return;
+int rdp_manager_clipboard_progress(RdpBridge* bridge, uint64_t* sent, uint64_t* total,
+                                    int* started, int* failed, uint32_t* count, uint64_t* generation) {
+    if (!TryEnterCriticalSection(&bridge->clipboard_lock)) return 0;
+    *generation = bridge->clipboard_generation;
     *count = bridge->clipboard_file_count;
     *sent = bridge->clipboard_covered;
     *total = bridge->clipboard_total;
     *started = bridge->clipboard_started;
     *failed = bridge->clipboard_failed;
     LeaveCriticalSection(&bridge->clipboard_lock);
+    return 1;
 }

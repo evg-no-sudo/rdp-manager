@@ -74,7 +74,8 @@ extern "C" {
         started: *mut i32,
         failed: *mut i32,
         count: *mut u32,
-    );
+        generation: *mut u64,
+    ) -> c_int;
     fn rdp_manager_clipboard_set_text(native: *mut Native, text: *const c_char) -> c_int;
     fn rdp_manager_clipboard_set_files(
         native: *mut Native,
@@ -224,6 +225,8 @@ impl Input {
         }
     }
 }
+pub const MAX_CLIPBOARD_TEXT: usize = 1024 * 1024;
+
 pub struct Control {
     stopped: AtomicBool,
     overflow: AtomicBool,
@@ -240,6 +243,7 @@ enum ClipboardOffer {
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClipboardProgress {
+    pub generation: u64,
     pub count: u32,
     pub sent: u64,
     pub total: u64,
@@ -263,26 +267,35 @@ impl Control {
             }
         }
     }
-    pub fn clipboard_progress(&self) -> ClipboardProgress {
+    #[cfg(test)]
+    fn clipboard_progress(&self) -> ClipboardProgress {
+        self.try_clipboard_progress().unwrap_or_default()
+    }
+
+    pub fn try_clipboard_progress(&self) -> Option<ClipboardProgress> {
         let mut progress = ClipboardProgress::default();
         if let Ok(native) = self.native.lock() {
             if let Some(native) = *native {
                 let (mut started, mut failed) = (0, 0);
                 unsafe {
-                    rdp_manager_clipboard_progress(
+                    if rdp_manager_clipboard_progress(
                         native as *mut Native,
                         &mut progress.sent,
                         &mut progress.total,
                         &mut started,
                         &mut failed,
                         &mut progress.count,
-                    );
+                        &mut progress.generation,
+                    ) == 0
+                    {
+                        return None;
+                    }
                 }
                 progress.started = started != 0;
                 progress.failed = failed != 0;
             }
         }
-        progress
+        Some(progress)
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -350,7 +363,12 @@ impl Control {
         self.wake_input();
     }
     pub fn clipboard_text(&self, text: String) {
-        if text.len() > 1024 * 1024 || self.stopped.load(Ordering::Acquire) {
+        let text = if text.len() > MAX_CLIPBOARD_TEXT {
+            String::new()
+        } else {
+            text
+        };
+        if self.stopped.load(Ordering::Acquire) {
             return;
         }
         if let Ok(mut pending) = self.clipboard.lock() {
@@ -1876,4 +1894,36 @@ mod tests {
         server.join().unwrap();
         assert!(ended);
     }
+}
+
+#[cfg(test)]
+impl Control {
+    pub fn test_control() -> std::sync::Arc<Self> {
+        let (tx, _) = mpsc::sync_channel(1);
+        Arc::new(Control {
+            stopped: AtomicBool::new(false),
+            overflow: AtomicBool::new(false),
+            native: Mutex::new(None),
+            tx,
+            motion: Mutex::new(None),
+            frame: Mutex::new(None),
+            resize: Mutex::new(None),
+            clipboard: Mutex::new(None),
+        })
+    }
+    pub fn pending_text(&self) -> Option<String> {
+        match self.clipboard.lock().unwrap().as_ref() {
+            Some(ClipboardOffer::Text(t)) => Some(t.clone()),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn oversized_text_replaces_previous_offer() {
+    let c = Control::test_control();
+    c.clipboard_text("x".repeat(MAX_CLIPBOARD_TEXT));
+    assert_eq!(c.pending_text().unwrap().len(), MAX_CLIPBOARD_TEXT);
+    c.clipboard_text("x".repeat(MAX_CLIPBOARD_TEXT + 1));
+    assert_eq!(c.pending_text().as_deref(), Some(""));
 }

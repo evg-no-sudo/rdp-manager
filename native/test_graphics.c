@@ -76,6 +76,16 @@ static UINT get_ids(RdpgfxClientContext* gfx,UINT16** ids,UINT16* count){
     *count=*(void**)gfx->handle?1:0;*ids=NULL;
     if(*count){*ids=malloc(sizeof(UINT16));assert(*ids);**ids=1;}return 0;
 }
+static DWORD WINAPI probe_busy_progress(void* bridge)
+{
+    uint64_t sent = 123, total, generation;
+    int started, failed;
+    uint32_t objects;
+    assert(!rdp_manager_clipboard_progress(bridge, &sent, &total, &started, &failed, &objects, &generation));
+    assert(sent == 123);
+    return 0;
+}
+
 int main(int argc,char** argv){
     assert(argc==2 || (argc==3 && strcmp(argv[2],"clipboard")==0));
     assert(rdp_manager_initialize());
@@ -171,7 +181,13 @@ int main(int argc,char** argv){
     assert(rdp_manager_clipboard_set_files(avc444,files,2)&&probe.formats==1);
     uint64_t sent, total;
     int started, failed;
-    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed, &objects);
+    EnterCriticalSection(&avc444->clipboard_lock);
+    HANDLE busy_probe = CreateThread(NULL, 0, probe_busy_progress, avc444, 0, NULL);
+    assert(busy_probe && WaitForSingleObject(busy_probe, 3000) == WAIT_OBJECT_0);
+    CloseHandle(busy_probe);
+    LeaveCriticalSection(&avc444->clipboard_lock);
+    uint64_t generation = 0;
+    assert(rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed, &objects, &generation));
     assert(sent == 0 && total == 3 && !started && !failed);
     CLIPRDR_FORMAT_DATA_REQUEST file_list={.requestedFormatId=0xC001};
     assert(clipboard_server_request(&clip,&file_list)==CHANNEL_RC_OK);
@@ -185,7 +201,7 @@ int main(int argc,char** argv){
     assert(!avc444->clipboard_reads[0].thread);
     assert(rdp_manager_clipboard_bytes(avc444) == 3);
     assert(rdp_manager_clipboard_complete(avc444));
-    rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed, &objects);
+    assert(rdp_manager_clipboard_progress(avc444, &sent, &total, &started, &failed, &objects, &generation));
     assert(sent == 3 && total == 3 && started && !failed);
     ClipboardRead duplicate = { .file_index = 1, .offset = 1, .length = 2 };
     clipboard_record_range(avc444, &duplicate);

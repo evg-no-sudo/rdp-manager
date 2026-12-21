@@ -240,13 +240,42 @@ struct FileRelay {
     status: glib::WeakRef<gtk::Label>,
     marker: String,
     sender: std::sync::Weak<rdp::Control>,
-    expected: Rc<RefCell<Option<String>>>,
+    text_offered: Rc<Cell<bool>>,
+}
+
+fn clipboard_active(picture: &gtk::Picture) -> bool {
+    picture.has_focus()
+        && picture.is_mapped()
+        && picture.is_sensitive()
+        && picture
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok())
+            .is_some_and(|window| window.is_active())
 }
 
 impl FileRelay {
+    fn receive_text(&self, clipboard: &gdk::Clipboard, picture: &gtk::Picture, text: String) {
+        if !clipboard_active(picture) {
+            return;
+        }
+        // Mark the owner instead of comparing clipboard contents. A later
+        // local copy of identical text is a new selection.
+        self.text_offered.set(false);
+        let provider = gdk::ContentProvider::new_union(&[
+            gdk::ContentProvider::for_value(&text.to_value()),
+            gdk::ContentProvider::for_bytes(&self.text_marker(), &glib::Bytes::from_static(b"")),
+        ]);
+        let _ = clipboard.set_content(Some(&provider));
+    }
+
+    fn text_marker(&self) -> String {
+        format!("{}-text", self.marker)
+    }
+
     fn invalidate(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
-        if self.offered.replace(false) {
+        let files = self.offered.replace(false);
+        if self.text_offered.replace(false) || files {
             if let Some(ctrl) = self.sender.upgrade() {
                 ctrl.clipboard_text(String::new());
             }
@@ -261,7 +290,8 @@ impl FileRelay {
         }
     }
 
-    fn publish(&self, clipboard: &gdk::Clipboard, paths: String) {
+    fn publish(&self, clipboard: &gdk::Clipboard, picture: &gtk::Picture, paths: String) {
+        let view = picture.downgrade();
         let generation = self.generation.get();
         let remote_generation = self.remote_generation.get();
         let relay = self.clone();
@@ -281,7 +311,8 @@ impl FileRelay {
                 (files, uri_list, copied_files)
             })
             .await;
-            if generation != relay.generation.get()
+            if !view.upgrade().is_some_and(|p| clipboard_active(&p))
+                || generation != relay.generation.get()
                 || remote_generation != relay.remote_generation.get()
                 || !relay
                     .sender
@@ -317,9 +348,12 @@ impl FileRelay {
         });
     }
 
-    fn offer(&self, clipboard: &gdk::Clipboard, picture: &gtk::Picture, include_text: bool) {
+    fn offer(&self, clipboard: &gdk::Clipboard, picture: &gtk::Picture) {
         let formats = clipboard.formats();
-        if formats.contain_mime_type(&self.marker) {
+        if !clipboard_active(picture)
+            || formats.contain_mime_type(&self.marker)
+            || formats.contain_mime_type(&self.text_marker())
+        {
             return;
         }
         let stream = FILE_TYPES
@@ -333,9 +367,6 @@ impl FileRelay {
             }
             // Publish only to the focused destination. A focus change alone does
             // not invalidate an ongoing transfer in another tab.
-            if !picture.has_focus() || !picture.is_sensitive() || !picture.is_mapped() {
-                return;
-            }
             self.offered.set(true);
             let clipboard = clipboard.clone();
             glib::MainContext::default().spawn_local(async move {
@@ -356,18 +387,40 @@ impl FileRelay {
                     }
                 }
             });
-        } else if include_text && clipboard_has_text(clipboard) {
+        } else if !self.text_offered.get() && clipboard_has_text(clipboard) {
+            let view = picture.downgrade();
             clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |result| {
-                let Ok(Some(text)) = result else { return };
-                if generation != relay.generation.get() {
+                if generation != relay.generation.get()
+                    || relay.text_offered.get()
+                    || !view.upgrade().is_some_and(|p| clipboard_active(&p))
+                {
                     return;
                 }
-                let text = text.to_string();
-                if relay.expected.borrow_mut().take().as_ref() == Some(&text) {
+                let Some(ctrl) = relay.sender.upgrade() else {
                     return;
-                }
-                if let Some(ctrl) = relay.sender.upgrade() {
-                    ctrl.clipboard_text(text);
+                };
+                match result {
+                    Ok(Some(text)) if text.len() <= rdp::MAX_CLIPBOARD_TEXT => {
+                        relay.text_offered.set(true);
+                        ctrl.clipboard_text(text.to_string());
+                    }
+                    other => {
+                        ctrl.clipboard_text(String::new());
+                        if let Some(label) = relay.status.upgrade() {
+                            let error = if matches!(other, Ok(Some(_))) {
+                                tr!(
+                                    "Текст больше 1 МиБ. Скопируйте его по частям.",
+                                    "Text exceeds 1 MiB. Copy it in smaller sections."
+                                )
+                            } else {
+                                tr!(
+                                    "Не удалось прочитать текст из буфера обмена.",
+                                    "Could not read clipboard text."
+                                )
+                            };
+                            message(&label, error, false);
+                        }
+                    }
                 }
             });
         }
@@ -929,7 +982,6 @@ fn open(
         &text_mode,
     );
     let clipboard = picture.display().clipboard();
-    let expected_remote_text = Rc::new(RefCell::new(None::<String>));
     let weak_sender = std::sync::Arc::downgrade(&control);
     let source_marker = format!("{REMOTE_FILES_MIME}-{}", glib::uuid_string_random());
     let relay = FileRelay {
@@ -939,20 +991,19 @@ fn open(
         sender: weak_sender.clone(),
         marker: source_marker.clone(),
         status: status.downgrade(),
-        expected: expected_remote_text.clone(),
+        text_offered: Rc::new(Cell::new(false)),
     };
     let changed = relay.clone();
     let view = picture.downgrade();
     let clipboard_handler = clipboard.connect_changed(move |clipboard| {
         changed.invalidate();
         if let Some(pic) = view.upgrade() {
-            changed.offer(clipboard, &pic, true);
+            changed.offer(clipboard, &pic);
         }
     });
     let focus = relay.clone();
     let clipboard_on_focus = clipboard.clone();
-    picture
-        .connect_has_focus_notify(move |picture| focus.offer(&clipboard_on_focus, picture, false));
+    picture.connect_has_focus_notify(move |picture| focus.offer(&clipboard_on_focus, picture));
     let cancel_transfer = gtk::Button::with_label(tr!("Отменить передачу", "Cancel transfer"));
     cancel_transfer.set_visible(false);
     toolbar.insert_child_after(&cancel_transfer, Some(&status));
@@ -1154,7 +1205,9 @@ fn open(
         };
         if last_clipboard_sample.get().elapsed() >= Duration::from_millis(250) {
             last_clipboard_sample.set(std::time::Instant::now());
-            let current = control.clipboard_progress();
+            let current = control
+                .try_clipboard_progress()
+                .unwrap_or(clipboard_progress);
             let previous = std::mem::replace(&mut clipboard_progress, current);
             if let Some(btn) = cancel_transfer.upgrade() {
                 btn.set_visible(
@@ -1172,7 +1225,10 @@ fn open(
                         tab_transfer.show(&page, None, tr!("Подключено", "Connected"));
                     }
                 } else {
-                    if !previous.started || current.sent < previous.sent {
+                    if current.generation != previous.generation
+                        || !previous.started
+                        || current.sent < previous.sent
+                    {
                         transfer_started = Some(std::time::Instant::now());
                         transfer_finished = None;
                     }
@@ -1262,7 +1318,7 @@ fn open(
                             rdp_input::sync_locks(&picture, &control);
                         }
                     });
-                    relay.offer(&session_clipboard, &picture, true);
+                    relay.offer(&session_clipboard, &picture);
                     if let Some(id) = history {
                         if state.store.history_connected(id).is_ok()
                             && state.lists.borrow().iter().any(|view| view.frequently())
@@ -1272,8 +1328,7 @@ fn open(
                     }
                 }
                 Event::Clipboard(text) => {
-                    expected_remote_text.replace(Some(text.clone()));
-                    session_clipboard.set_text(&text);
+                    relay.receive_text(&session_clipboard, &picture, text);
                 }
                 Event::ClipboardFiles(paths) => {
                     if !paths.is_empty() && !paths.lines().all(|p| p.starts_with('/')) {
@@ -1291,13 +1346,8 @@ fn open(
                     }
                     if paths.is_empty() {
                         relay.clear_remote(&session_clipboard);
-                    } else if picture.is_mapped()
-                        && picture
-                            .root()
-                            .and_then(|root| root.downcast::<gtk::Window>().ok())
-                            .is_some_and(|window| window.is_active())
-                    {
-                        relay.publish(&session_clipboard, paths);
+                    } else if clipboard_active(&picture) {
+                        relay.publish(&session_clipboard, &picture, paths);
                     }
                 }
                 Event::Certificate(cert, reply) => {
@@ -1546,7 +1596,7 @@ fn gtk_clipboard_large_uri_stream() {
         sender: std::sync::Weak::new(),
         marker: String::new(),
         status: glib::WeakRef::new(),
-        expected: Rc::new(RefCell::new(None)),
+        text_offered: Rc::new(Cell::new(false)),
     };
     let ticks = Rc::new(Cell::new(0));
     let count = ticks.clone();
@@ -1573,4 +1623,68 @@ fn gtk_clipboard_large_uri_stream() {
     clipboard
         .set_content(None::<&gdk::ContentProvider>)
         .unwrap();
+}
+
+#[test]
+#[ignore = "Requires a private display and clipboard"]
+fn gtk_clipboard_isolation() {
+    adw::init().unwrap();
+    let wait =
+        || glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(150)));
+    let clip = gdk::Display::default().unwrap().clipboard();
+    let win = gtk::Window::new();
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    win.set_child(Some(&row));
+    let session = |i| {
+        let pic = gtk::Picture::new();
+        pic.set_focusable(true);
+        row.append(&pic);
+        let ctrl = rdp::Control::test_control();
+        let relay = FileRelay {
+            generation: Rc::new(Cell::new(0)),
+            remote_generation: Rc::new(Cell::new(0)),
+            offered: Rc::new(Cell::new(false)),
+            sender: std::sync::Arc::downgrade(&ctrl),
+            marker: format!("{REMOTE_FILES_MIME}-{i}"),
+            status: glib::WeakRef::new(),
+            text_offered: Rc::new(Cell::new(false)),
+        };
+        (pic, ctrl, relay)
+    };
+    let (a, first, one) = session(1);
+    let (b, second, two) = session(2);
+    win.present();
+    a.grab_focus();
+    wait();
+    assert!(clipboard_active(&a));
+    clip.set_text("local");
+    one.offer(&clip, &a);
+    two.offer(&clip, &b);
+    wait();
+    assert_eq!(first.pending_text().as_deref(), Some("local"));
+    assert_eq!(second.pending_text(), None);
+    two.receive_text(&clip, &b, "background".into());
+    assert_eq!(
+        glib::MainContext::default()
+            .block_on(clip.read_text_future())
+            .unwrap()
+            .as_deref(),
+        Some("local")
+    );
+    one.invalidate();
+    one.receive_text(&clip, &a, "remote".into());
+    one.offer(&clip, &a);
+    wait();
+    assert_eq!(first.pending_text().as_deref(), Some(""));
+    b.grab_focus();
+    two.offer(&clip, &b);
+    wait();
+    assert_eq!(second.pending_text().as_deref(), Some("remote"));
+    two.invalidate();
+    clip.set_text("late");
+    two.offer(&clip, &b);
+    a.grab_focus();
+    wait();
+    assert_eq!(second.pending_text().as_deref(), Some(""));
+    win.close();
 }

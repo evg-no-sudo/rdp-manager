@@ -231,6 +231,22 @@ impl Store {
         self.commit_sync(local, doc, &local.links)
     }
 
+    pub fn pending_secret_cleanup(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT uid FROM pending_secret_cleanup")
+            .map_err(db_error)?;
+        let rows = stmt.query_map([], |row| row.get(0)).map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
+    pub fn finish_secret_cleanup(&self, uid: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM pending_secret_cleanup WHERE uid=?1", [uid])
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     fn commit_sync(&self, local: &Local, doc: &Document, links: &Links) -> Result<()> {
         let tx = self.0.unchecked_transaction().map_err(db_error)?;
         if self.sync_local(&local.source)? != *local {
@@ -260,9 +276,16 @@ impl Store {
                 let options = item.options(self.session_options(uid).map_err(db_error)?);
                 self.write_profile(&p, &options, item.profile.folder.as_deref())
                     .map_err(db_error)?;
-            } else {
-                tx.execute("DELETE FROM profiles WHERE uid=?1", [uid])
-                    .map_err(db_error)?;
+            } else if tx
+                .execute("DELETE FROM profiles WHERE uid=?1", [uid])
+                .map_err(db_error)?
+                == 1
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO pending_secret_cleanup(uid) VALUES(?1)",
+                    [uid],
+                )
+                .map_err(db_error)?;
             }
         }
         let stored = if links == &Links::default() {
@@ -648,6 +671,28 @@ mod tests {
     }
 
     #[test]
+    fn synced_deletion_queues_local_secrets_only_after_commit() {
+        let a = store();
+        let b = store();
+        let local = add(&a, "Server");
+        let remote = add(&b, "Server");
+        let mut doc = snapshot(&b);
+        commit(&a, plan(&a, &doc));
+        doc.revision += 1;
+        doc.records.insert(remote.uid, None);
+        let p = plan(&a, &doc);
+        let resolved = p.resolve(&BTreeMap::new()).unwrap();
+        a.0.execute_batch("CREATE TEMP TRIGGER fail BEFORE UPDATE ON sync_baselines BEGIN SELECT RAISE(ABORT,'rollback'); END;").unwrap();
+        assert!(a.commit_sync(&p.local, &resolved, &p.links).is_err());
+        assert!(a.pending_secret_cleanup().unwrap().is_empty());
+        a.0.execute_batch("DROP TRIGGER fail").unwrap();
+        commit(&a, p);
+        assert_eq!(a.pending_secret_cleanup().unwrap(), vec![local.uid.clone()]);
+        a.finish_secret_cleanup(&local.uid).unwrap();
+        assert!(a.pending_secret_cleanup().unwrap().is_empty());
+    }
+
+    #[test]
     fn recovery_uses_local_ids_and_preserves_backup() {
         use std::os::unix::fs::PermissionsExt;
         let db = store();
@@ -935,7 +980,12 @@ mod tests {
             .unwrap();
         let mut restored = q;
         restored.id = None;
+        assert_eq!(
+            db.pending_secret_cleanup().unwrap(),
+            vec![restored.uid.clone()]
+        );
         db.save(&restored).unwrap();
+        assert!(db.pending_secret_cleanup().unwrap().is_empty());
         assert_eq!(plan(deleted).changes()[0].direction, Direction::Conflict);
     }
 

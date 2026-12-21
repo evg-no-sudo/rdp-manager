@@ -270,6 +270,23 @@ async fn apply(
     if count > 0 {
         profiles_ui::refresh(state);
     }
+    let mut deferred = false;
+    for uid in state.store.pending_secret_cleanup()? {
+        let Some(_lock) = state.operation(&uid) else {
+            deferred = true;
+            continue;
+        };
+        let rdp = secrets::clear(&uid).await;
+        let gateway = secrets::clear_gateway(&uid).await;
+        if rdp.is_err() || gateway.is_err() {
+            deferred = true;
+            break;
+        }
+        state.store.finish_secret_cleanup(&uid)?;
+    }
+    if deferred {
+        return Ok(tr!("Синхронизация завершена. Повторим удаление оставшихся паролей при следующей синхронизации.", "Sync complete. Remaining passwords will be removed on the next sync attempt.").into());
+    }
     if count == 0 {
         return Ok(tr!(
             "Синхронизация завершена. Изменений нет.",

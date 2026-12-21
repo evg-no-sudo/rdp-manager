@@ -324,6 +324,9 @@ impl Store {
             tx.commit()?;
         }
         connection.execute_batch("CREATE TABLE IF NOT EXISTS sync_baselines (source TEXT PRIMARY KEY, document TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS pending_secret_cleanup(uid TEXT PRIMARY KEY NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS cancel_secret_cleanup AFTER INSERT ON profiles
+        BEGIN DELETE FROM pending_secret_cleanup WHERE uid=NEW.uid; END;
         CREATE TABLE IF NOT EXISTS sync_config (id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL, on_start INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '');")?;
         Ok(Self(connection))
     }

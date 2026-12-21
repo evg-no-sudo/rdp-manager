@@ -1,19 +1,25 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC10](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.10)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC11](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.11)
 
-We released **1.0.0-rc.10** on the **Beta** channel on December 18, 2026. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
+**1.0.0-rc.11** is on the **Beta** channel. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
 
 ## Before 1.0.0
 
 - [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC10. Retest any reported regressions.
-- [ ] Update from RC9 to RC10 in the app on Beta using both DEB and AppImage. Check that profiles, history and saved passwords remain available and that Stable skips RC10.
+- [ ] Update from RC10 to RC11 in the app on Beta using both DEB and AppImage. Check that profiles, history and saved passwords remain available and that Stable skips RC11.
 - [ ] Check Num Lock on Windows after signing in, reconnecting and switching tabs.
 - [ ] Check Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
 - [ ] Repeat keyboard capture, file transfers between tabs and reconnection through RD Gateway on Cinnamon, GNOME and KDE Plasma.
 - [ ] Build all four DEBs and the AppImage for 1.0.0, sign the checksum list and verify the packages.
 
-After publication, we’ll check that both update channels offer 1.0.0 to RC10 users.
+After publication, we’ll check that both update channels offer 1.0.0 to RC11 users.
+
+## What we tested in RC11
+
+- On X11 and Wayland, we switched focus between two GTK views and checked that a late clipboard read did not send text to the previous view. We tested the 1 MiB limit separately.
+- We checked that rolling back a profile deletion also cancels password cleanup. We tested RDP and gateway passwords in an isolated keyring.
+- We copied a 10 GiB file through the local RDP test server and verified its SHA-256. We also tested progress reporting while the counters were locked.
 
 ## What we tested in RC10
 
