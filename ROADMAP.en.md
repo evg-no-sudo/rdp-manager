@@ -1,16 +1,29 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC9](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.9)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC10](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.10)
 
-RC9 is available on **Beta**. We’re collecting feedback and fixing critical issues until December 24, 2026. We’ll then decide whether 1.0.0 is ready for Stable. There’s no release date yet.
+We released **1.0.0-rc.10** on the **Beta** channel on December 18, 2026. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
 
 ## Before 1.0.0
 
-- [ ] Review new GitHub reports and retest issues we can reproduce on RC9.
+- [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC10. Retest any reported regressions.
+- [ ] Update from RC9 to RC10 in the app on Beta using both DEB and AppImage. Check that profiles, history and saved passwords remain available and that Stable skips RC10.
 - [ ] Check Num Lock on Windows after signing in, reconnecting and switching tabs.
-- [ ] Check actual Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
-- [ ] Test the in-app update from RC8 to the published RC9 and confirm that Stable skips it.
-- [ ] Repeat everyday tasks on Cinnamon, GNOME and KDE Plasma, including keyboard capture, file transfers between tabs and reconnecting through RD Gateway.
+- [ ] Check Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
+- [ ] Repeat keyboard capture, file transfers between tabs and reconnection through RD Gateway on Cinnamon, GNOME and KDE Plasma.
+- [ ] Build all four DEBs and the AppImage for 1.0.0, sign the checksum list and verify the packages.
+
+After publication, we’ll check that both update channels offer 1.0.0 to RC10 users.
+
+## What we tested in RC10
+
+| Test | Result |
+| --- | --- |
+| Large selections | Verified every file in 100 folders with 100 files each. The client accepted 16,384 items and rejected an oversized selection in full. |
+| Large files | Copied a 10 GiB file from Linux Mint 27 to a Linux VM and back using Nemo and the RDP clipboard. The original and both copies had identical SHA-256 hashes. |
+| Transfers between sessions | Copied a 2 MiB file from Debian 12 with xrdp to Windows 11 via the client and verified its SHA-256 hash. |
+| Interrupted transfers | Tested cancellation, clipboard replacement, connection loss and session shutdown. After an abrupt client exit, the temporary FUSE mount was gone. |
+| Responsiveness | The GTK event loop kept running while preparing 10,000 entries under Xvfb and Weston. A separate load test completed 20 rounds of 15 simultaneous sessions. |
 
 ## What we tested in RC9
 
@@ -33,7 +46,8 @@ RC9 is available on **Beta**. We’re collecting feedback and fixing critical is
 
 ## After 1.0.0
 
-- **File transfers.** Tabs already show progress. We’d like to add speed, completion status and cancellation for each transfer. We’ll also investigate why transfers between Windows RDS and xrdp are noticeably slower in one direction.
+- **File transfer speed.** In one local VM test, sending 10 GiB averaged 208 MiB/s and receiving it averaged 89 MiB/s. Investigate the difference, compare Windows RDS and xrdp in both directions and measure frame rates during copying. Test whether a limited number of parallel reads helps with small files on high-latency links.
+- **Clipboard compatibility.** Repeat the 10 GiB test with Windows and KRdp and over a WAN. Check reconnection and cleanup across FUSE versions.
 - **Graphics.** Compare input latency and H.264 hardware decoding on Intel, AMD and NVIDIA. [Performance tests](docs/PERFORMANCE.md)
 - **Devices and sign-in.** Test reinserting physical PC/SC tokens, printing through CUPS and microphone input on Windows RDS. Explore direct USB redirection and ticket-based Kerberos sign-in without joining the computer to a domain.
 - **Sync.** Local folders already support encrypted bundles. We’d like to add the same two-way sync available over WebDAV and SFTP, then assess SMB.
