@@ -185,6 +185,7 @@ pub enum Event {
         code: u32,
         message: String,
         cancelled: bool,
+        server_ended: bool,
     },
 }
 pub struct Frame {
@@ -559,6 +560,8 @@ unsafe extern "C" fn certificate_callback(
 
 const TLS_CONNECT_FAILED: u32 = 0x20008;
 const RPC_INITIATED_DISCONNECT: u32 = 0x10001;
+const RPC_INITIATED_LOGOFF: u32 = 0x10002;
+const DISCONNECT_BY_USER: u32 = 0x1000b;
 const LOGOFF_BY_USER: u32 = 0x1000c;
 
 // A clean reboot can look like an administrator disconnect on Windows or
@@ -685,6 +688,7 @@ pub fn start_session(
             });
             let mut config = config;
             let mut attempt = 0;
+            let mut server_ended = false;
             let delays = [2, 4, 8, 15, 30, 30, 30, 30];
             let result = loop {
                 callbacks
@@ -710,9 +714,14 @@ pub fn start_session(
                     if since.elapsed() >= Duration::from_secs(30) {
                         attempt = 0;
                     }
+                    if matches!(result, Ok(RPC_INITIATED_LOGOFF | DISCONNECT_BY_USER)) {
+                        server_ended = true;
+                        break Ok(0);
+                    }
                     if matches!(result, Ok(RPC_INITIATED_DISCONNECT | LOGOFF_BY_USER)) {
                         retryable = reconnect && server_went_offline(&config, &worker);
-                        if !retryable && matches!(result, Ok(LOGOFF_BY_USER)) {
+                        if !retryable {
+                            server_ended = true;
                             break Ok(0);
                         }
                     }
@@ -796,6 +805,7 @@ pub fn start_session(
                 code,
                 message,
                 cancelled,
+                server_ended,
             });
         })
         .map_err(|_| {
@@ -1131,7 +1141,7 @@ pub fn remote_point(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[test]
     fn presentation_backpressure_retains_latest_native_update() {
@@ -1222,7 +1232,7 @@ mod tests {
         );
     }
 
-    fn fixture_config(port: u16) -> Config {
+    pub(crate) fn fixture_config(port: u16) -> Config {
         Config {
             host: "127.0.0.1".into(),
             port,

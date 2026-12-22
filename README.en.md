@@ -56,6 +56,7 @@ Search the sidebar, organize profiles in folders or sort them by name or frequen
 | Enter or leave fullscreen | Press **Ctrl+Shift+F11** |
 | Return keyboard control to your computer | Press **Right Ctrl** or turn off keyboard capture in the toolbar |
 | Connect to another server in fullscreen | Right-click an empty area of the top bar |
+| Move a fullscreen window to another monitor (RC12) | Drag an empty part of the top bar to that monitor, or select it under **☰ → Move to monitor**. If the bar is hidden, move the pointer to the top centre of the screen. |
 | Change resolution or scaling for this tab | Open **☰ → Session display** |
 | Save display settings for future connections | Open **Display and graphics** in the profile |
 
@@ -68,6 +69,8 @@ When you connect or return to a tab, the remote session picks up the Num Lock st
 ![Windows 11 in fullscreen](docs/screenshots/windows-session.png)
 
 If the network drops, the client tries to reconnect in the same tab. Opening the same profile again replaces its previous tab.
+
+In RC12, open **⋮ → Settings → New sessions** and enable **Close tab on disconnect** to close the tab when you disconnect or sign out on the server. This is off by default. Errors and reconnection attempts keep the tab open.
 
 ![Right-click connection menu in fullscreen](docs/screenshots/fullscreen-menu.png)
 

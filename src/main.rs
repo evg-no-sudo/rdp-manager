@@ -4,6 +4,7 @@ mod changelog;
 mod clipboard_files;
 mod display;
 mod import_ui;
+mod monitors;
 mod profiles_ui;
 mod rdp;
 mod rdp_input;

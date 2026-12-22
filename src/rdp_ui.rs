@@ -869,6 +869,7 @@ fn open(
         });
         options_box.append(button);
     }
+    crate::monitors::add_picker(&options_box, &popover);
     options_box.append(&layout_label);
     options_box.append(&text_mode);
     popover.set_child(Some(&options_box));
@@ -1080,13 +1081,17 @@ fn open(
     let rendering = Rc::new(Cell::new(true));
     let rendering_on_disconnect = rendering.clone();
     let picture_on_disconnect = picture.downgrade();
+    let auto_close = state.close_on_disconnect().get();
+    let manual_disconnect = Rc::new(Cell::new(false));
+    let manual = manual_disconnect.clone();
     disconnect.connect_clicked(move |button| {
+        manual.set(true);
         rendering_on_disconnect.set(false);
         if let Some(picture) = picture_on_disconnect.upgrade() {
             picture.set_paintable(None::<&gdk::Paintable>);
             picture.set_sensitive(false);
             if let Some(window) = picture.root().and_downcast::<gtk::Window>() {
-                if window.is_fullscreen() {
+                if !auto_close && window.is_fullscreen() {
                     window.unfullscreen();
                 }
             }
@@ -1352,6 +1357,12 @@ fn open(
                 }
                 Event::Certificate(cert, reply) => {
                     let gateway = cert.gateway;
+                    let pending = Rc::downgrade(&pending_certificate);
+                    let responded = move || {
+                        if let Some(dialog) = pending.upgrade() {
+                            dialog.borrow_mut().take();
+                        }
+                    };
                     if cert.changed {
                         let title = if gateway {
                             tr!(
@@ -1387,6 +1398,7 @@ fn open(
                         );
                         let rejected = rejected_certificate_change.clone();
                         alert.connect_response(None, move |_, response| {
+                            responded();
                             let replace = response == "replace";
                             rejected.set((!replace).then_some(gateway));
                             let _ = reply.send(if replace {
@@ -1430,6 +1442,7 @@ fn open(
                         });
                         alert.set_extra_child(Some(&remember));
                         alert.connect_response(None, move |_, response| {
+                            responded();
                             let decision = if response != "accept" {
                                 CertificateDecision::Reject
                             } else if remember.is_active() {
@@ -1447,13 +1460,15 @@ fn open(
                     code,
                     message: text,
                     cancelled,
+                    server_ended,
                 } => {
                     relay.invalidate();
                     relay.clear_remote(&session_clipboard);
                     if let Some(btn) = cancel_transfer.upgrade() {
                         btn.set_visible(false);
                     }
-                    if let Some(alert) = pending_certificate.borrow_mut().take() {
+                    let pending = pending_certificate.borrow_mut().take();
+                    if let Some(alert) = pending {
                         alert.close();
                     }
                     let text = if let Some(gateway) = rejected_certificate_change.get() {
@@ -1500,12 +1515,46 @@ fn open(
                     if let Some(id) = history {
                         let _ = state.store.history_finish(id, &text, code);
                     }
+                    if should_close_tab(
+                        auto_close,
+                        manual_disconnect.get(),
+                        server_ended,
+                        rejected_certificate_change.get().is_some(),
+                    ) {
+                        if let Some(page) = weak_page.upgrade() {
+                            close_current_tab(&page);
+                        }
+                    }
                     return glib::ControlFlow::Break;
                 }
             }
         }
         glib::ControlFlow::Continue
     });
+}
+
+fn should_close_tab(enabled: bool, manual: bool, server_ended: bool, rejected: bool) -> bool {
+    enabled && !rejected && (manual || server_ended)
+}
+
+fn close_current_tab(page: &adw::TabPage) {
+    // The tab may have moved to another window since the connection started.
+    if let Some(tabs) = page
+        .child()
+        .ancestor(adw::TabView::static_type())
+        .and_downcast::<adw::TabView>()
+    {
+        tabs.close_page(page);
+    }
+}
+
+#[test]
+fn close_only_on_explicit_disconnect_or_server_logoff() {
+    assert!(should_close_tab(true, true, false, false));
+    assert!(should_close_tab(true, false, true, false));
+    assert!(!should_close_tab(false, true, true, false));
+    assert!(!should_close_tab(true, false, false, false));
+    assert!(!should_close_tab(true, false, true, true));
 }
 
 pub fn history(parent: &adw::ApplicationWindow, state: Rc<State>) {
@@ -1687,4 +1736,147 @@ fn gtk_clipboard_isolation() {
     wait();
     assert_eq!(second.pending_text().as_deref(), Some(""));
     win.close();
+}
+
+#[test]
+#[ignore = "Requires an isolated display and loopback RDP fixture"]
+fn gtk_disconnect_tabs() {
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let state = State::new(crate::store::Store::open(std::path::Path::new(":memory:")).unwrap());
+    let fixture = std::path::PathBuf::from(
+        std::env::var("RDP_MANAGER_NATIVE_FIXTURE")
+            .expect("Run scripts/test-rdp.sh on a private display"),
+    );
+    assert!(fixture
+        .to_string_lossy()
+        .starts_with("/tmp/rdp-manager-native."));
+    state.updates_enabled().set(false);
+    let (window, tabs) = crate::ui::create_window(&app, state.clone());
+    let port = std::env::var("RDP_MANAGER_NATIVE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let wait =
+        || glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(100)));
+    window.present();
+    let other = tabs.append(&gtk::Box::new(gtk::Orientation::Vertical, 0));
+    let connect = |port| {
+        let config = rdp::tests::fixture_config(port);
+        let profile = Profile {
+            name: "Test".into(),
+            host: config.host.clone(),
+            port,
+            ..Default::default()
+        };
+        open(
+            &tabs,
+            state.clone(),
+            profile,
+            config,
+            (0, Default::default()),
+        );
+    };
+    for (enabled, logoff) in [(false, false), (true, false), (true, true)] {
+        state.close_on_disconnect().set(enabled);
+        connect(port);
+        for _ in 0..80 {
+            wait();
+            if let Some(alert) = window.visible_dialog().and_downcast::<adw::AlertDialog>() {
+                assert!(alert.has_response("accept"));
+                alert.set_close_response("accept");
+                alert.close();
+            }
+            if state.store.history().unwrap()[0].connected {
+                break;
+            }
+        }
+        assert!(state.store.history().unwrap()[0].connected);
+        window.fullscreen();
+        for _ in 0..5 {
+            wait();
+        }
+        assert!(window.is_fullscreen());
+        fn find(w: &gtk::Widget) -> Option<gtk::Button> {
+            if w.widget_name() == SESSION_TOOLBAR {
+                return w.last_child()?.downcast().ok();
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                if let Some(btn) = find(&c) {
+                    return Some(btn);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        if !logoff && std::env::var("RDPM_TEST_DRAG").as_deref() == Ok("isolated") {
+            let bar = find(window.upcast_ref())
+                .unwrap()
+                .ancestor(adw::TabBar::static_type())
+                .and_downcast::<adw::TabBar>()
+                .unwrap();
+            let pin = bar
+                .start_action_widget()
+                .and_downcast::<gtk::ToggleButton>()
+                .unwrap();
+            pin.set_active(!enabled);
+            crate::monitors::test_drag(window.upcast_ref());
+            assert_eq!(pin.is_active(), !enabled);
+            assert_eq!(tabs.n_pages(), 2);
+            assert!(state.store.history().unwrap()[0].ended.is_none());
+        }
+        if logoff {
+            close_current_tab(&other);
+            for _ in 0..4 {
+                wait();
+            }
+            assert_eq!(tabs.n_pages(), 1);
+            let path = fixture.join("fixture-logoff");
+            std::fs::File::create_new(path).unwrap();
+        } else {
+            find(window.upcast_ref()).unwrap().emit_clicked();
+        }
+        for _ in 0..50 {
+            wait();
+            if state.store.history().unwrap()[0].ended.is_some() {
+                break;
+            }
+        }
+        for _ in 0..3 {
+            wait();
+        }
+        assert!(state.store.history().unwrap()[0].ended.is_some());
+        if logoff {
+            assert_eq!(tabs.n_pages(), 0);
+            assert!(!window.is_fullscreen());
+        } else if enabled {
+            assert_eq!(tabs.n_pages(), 1);
+            assert_eq!(tabs.selected_page(), Some(other.clone()));
+            assert!(window.is_fullscreen());
+        } else {
+            assert_eq!(tabs.n_pages(), 2);
+            assert!(!window.is_fullscreen());
+            close_current_tab(&tabs.selected_page().unwrap());
+        }
+    }
+    let unused = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    connect(unused);
+    for _ in 0..25 {
+        wait();
+        if state.store.history().unwrap()[0].ended.is_some() {
+            break;
+        }
+    }
+    assert!(state.store.history().unwrap()[0].ended.is_some());
+    assert_eq!(tabs.n_pages(), 1);
+    assert!(!state.store.history().unwrap()[0].connected);
+    window.close();
 }

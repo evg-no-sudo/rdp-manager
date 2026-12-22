@@ -120,6 +120,14 @@ pub fn show(parent: &adw::ApplicationWindow, state: Rc<State>) {
             tr!("Автопереподключение", "Automatic reconnection"),
             State::reconnect_enabled,
         ),
+        (
+            &connections,
+            tr!(
+                "Закрывать вкладку при отключении",
+                "Close tab on disconnect"
+            ),
+            State::close_on_disconnect,
+        ),
     ] {
         let row = adw::SwitchRow::builder()
             .title(title)

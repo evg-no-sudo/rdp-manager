@@ -23,6 +23,18 @@ export KRB5CCNAME="FILE:$fixture/krb5cc"
 export KRB5_KTNAME="FILE:$fixture/keytab"
 export RDP_MANAGER_NATIVE_FIXTURE="$fixture"
 export RDP_MANAGER_NATIVE_PORT="$port"
+# Only opt in from a private test display. The GTK test accepts the fixture's
+# self-signed certificate for this session and uses an in-memory profile store.
+if [ "${RDP_MANAGER_TEST_TABS:-}" = isolated ]; then
+    export RDP_MANAGER_TEST_LOGOFF="$fixture/fixture-logoff"
+    RDP_MANAGER_TEST_STRESS=1 "$fixture/server" "$port" "$fixture/cert.pem" "$fixture/key.pem" \
+        "$fixture/input.log" "$fixture/ready" "$fixture/changed-cert.pem" "$fixture/changed-key.pem" >"$fixture/server.log" 2>&1 &
+    server_pid=$!
+    for attempt in $(seq 1 50);do if [ -f "$fixture/ready" ];then break;fi;sleep 0.1;done
+    test -f "$fixture/ready"
+    cargo test --locked --offline gtk_disconnect_tabs -- --ignored --nocapture
+    exit 0
+fi
 "$fixture/server" "$port" "$fixture/cert.pem" "$fixture/key.pem" "$fixture/input.log" "$fixture/ready" "$fixture/changed-cert.pem" "$fixture/changed-key.pem" > "$fixture/server.log" 2>&1 &
 server_pid=$!
 for attempt in $(seq 1 50);do if [ -f "$fixture/ready" ];then break;fi;sleep 0.1;done

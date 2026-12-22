@@ -28,6 +28,7 @@ struct Defaults {
     updates: bool,
     capture: bool,
     reconnect: bool,
+    close_on_disconnect: bool,
 }
 impl Default for Defaults {
     fn default() -> Self {
@@ -35,6 +36,7 @@ impl Default for Defaults {
             updates: true,
             capture: true,
             reconnect: true,
+            close_on_disconnect: false,
         }
     }
 }
@@ -57,6 +59,7 @@ pub struct State {
     updates: Cell<bool>,
     capture: Cell<bool>,
     reconnect: Cell<bool>,
+    close_on_disconnect: Cell<bool>,
     pub store: Store,
     pub(crate) lists: RefCell<Vec<ProfileList>>,
     pub(crate) expanded_folders: RefCell<HashSet<String>>,
@@ -80,6 +83,9 @@ impl State {
     pub fn capture_enabled(&self) -> &Cell<bool> {
         &self.capture
     }
+    pub fn close_on_disconnect(&self) -> &Cell<bool> {
+        &self.close_on_disconnect
+    }
     pub fn reconnect_enabled(&self) -> &Cell<bool> {
         &self.reconnect
     }
@@ -95,6 +101,7 @@ impl State {
             updates: Cell::new(preferences.defaults.updates),
             capture: Cell::new(preferences.defaults.capture),
             reconnect: Cell::new(preferences.defaults.reconnect),
+            close_on_disconnect: Cell::new(preferences.defaults.close_on_disconnect),
             lists: RefCell::new(Vec::new()),
             expanded_folders: RefCell::new(preferences.expanded_folders),
             fullscreen_folder: RefCell::new(preferences.fullscreen_folder),
@@ -123,6 +130,7 @@ impl State {
                         updates: self.updates.get(),
                         capture: self.capture.get(),
                         reconnect: self.reconnect.get(),
+                        close_on_disconnect: self.close_on_disconnect.get(),
                     },
                     window_size: self.window_size.get(),
                     expanded_folders: self.expanded_folders.borrow().clone(),
@@ -296,24 +304,8 @@ fn install_fullscreen_connections(
                 bar.height()
             );
         }
-        if x < 0.0 || y < 0.0 || x >= f64::from(bar.width()) || y >= f64::from(bar.height()) {
+        if !crate::monitors::empty_space(&bar, x, y) {
             return Propagation::Proceed;
-        }
-        let mut hit = bar.pick(x, y, gtk::PickFlags::DEFAULT);
-        while let Some(widget) = hit {
-            if widget == bar {
-                break;
-            }
-            if widget.is::<gtk::Button>()
-                || widget.is::<gtk::MenuButton>()
-                || widget.css_name() == "tab"
-            {
-                if trace {
-                    eprintln!("[rdp-menu] control={}", widget.css_name());
-                }
-                return Propagation::Proceed;
-            }
-            hit = widget.parent();
         }
 
         if let Some(previous) = active_popup.upgrade() {
@@ -609,7 +601,7 @@ fn create_session_window(
         .resize_start_child(false)
         .shrink_start_child(false)
         .resize_end_child(true)
-        .shrink_end_child(true)
+        .shrink_end_child(false)
         .wide_handle(true)
         .vexpand(true)
         .build();
@@ -925,6 +917,7 @@ fn create_session_window(
     header_row.append(&header_end);
     header_row.append(&gtk::WindowControls::new(gtk::PackType::End));
     header.set_title_widget(Some(&header_row));
+    crate::monitors::install_drag(&bar, &window);
     install_fullscreen_connections(&bar, &tabs, &window, &state);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_hexpand(true);
@@ -1191,6 +1184,8 @@ mod preference_tests {
             serde_json::from_str(r#"{"window_size":[1100,720],"expanded_folders":["QA"]}"#)
                 .unwrap();
         assert!(prefs.defaults.updates && prefs.defaults.capture && prefs.defaults.reconnect);
+        assert!(!prefs.defaults.close_on_disconnect);
+        prefs.defaults.close_on_disconnect = true;
         prefs.defaults.updates = false;
         prefs.defaults.capture = false;
         prefs.defaults.reconnect = false;
@@ -1201,6 +1196,7 @@ mod preference_tests {
                 && !restored.defaults.capture
                 && !restored.defaults.reconnect
         );
+        assert!(restored.defaults.close_on_disconnect);
         assert!(restored.expanded_folders.contains("QA"));
         assert_eq!(restored.window_size, Some((1100, 720)));
     }
