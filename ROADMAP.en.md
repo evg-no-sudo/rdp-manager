@@ -1,19 +1,23 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC11](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.11)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC12](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.12)
 
-**1.0.0-rc.11** is on the **Beta** channel. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
+**1.0.0-rc.12** is on the **Beta** channel. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
 
 ## Before 1.0.0
 
 - [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC10. Retest any reported regressions.
-- [ ] Update from RC10 to RC11 in the app on Beta using both DEB and AppImage. Check that profiles, history and saved passwords remain available and that Stable skips RC11.
+- [ ] Update from RC11 to RC12 in the app on Beta using both DEB and AppImage. Check that profiles, history and saved passwords remain available and that Stable skips RC12.
 - [ ] Check Num Lock on Windows after signing in, reconnecting and switching tabs.
 - [ ] Check Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
 - [ ] Repeat keyboard capture, file transfers between tabs and reconnection through RD Gateway on Cinnamon, GNOME and KDE Plasma.
 - [ ] Build all four DEBs and the AppImage for 1.0.0, sign the checksum list and verify the packages.
 
-After publication, we’ll check that both update channels offer 1.0.0 to RC11 users.
+After publication, we’ll check that both update channels offer 1.0.0 to RC12 users.
+
+## What we tested in RC12
+
+On X11 and Wayland, we moved a fullscreen session between two virtual monitors using the menu and by dragging the top bar, both pinned and unpinned. The connection stayed active. We also checked that disconnecting can close the tab, signing out of the last session returns to the main window and a failed connection leaves the tab open.
 
 ## What we tested in RC11
 
