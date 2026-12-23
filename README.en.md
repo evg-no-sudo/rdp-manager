@@ -1,6 +1,6 @@
 # Linux RDP Manager
 
-[Русский](README.md) · [Download RC12](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.12) · [All releases](https://github.com/evg-no-sudo/rdp-manager/releases) · [Roadmap](ROADMAP.en.md)
+[Русский](README.md) · [Download RC13](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.13) · [All releases](https://github.com/evg-no-sudo/rdp-manager/releases) · [Roadmap](ROADMAP.en.md)
 
 Manage multiple remote desktops on Linux. Connect to Windows over RDP or to Linux servers running xrdp. Keep sessions in tabs or move them between windows without reconnecting.
 
@@ -8,9 +8,9 @@ Manage multiple remote desktops on Linux. Connect to Windows over RDP or to Linu
 
 ## Installation
 
-**1.0.0-rc.12 is available on the Beta channel.** You can now move a fullscreen window between monitors and choose whether to close tabs on disconnect.
+**1.0.0-rc.13 is available on the Beta channel.** Arch Linux and CachyOS users can now install a pacman package. The AppImage has updated icons and a new start screen logo. On multi-monitor systems, items no longer overlap when you first open the fullscreen menu ([#8](https://github.com/evg-no-sudo/rdp-manager/issues/8)).
 
-The RC13 test build adds a background [video decoder check](docs/H264.md) for Auto and AVC444. You can connect and work with software decoding while the check runs.
+In Auto and AVC444 modes, the client [checks H.264 hardware decoding](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/H264.md) in a separate process. You can connect right away. If the check is still running or fails, that session uses the CPU until you disconnect.
 
 > **Upgrading from RC7 or earlier?** Close the app and back up `~/.local/share/rdp-manager/` first. If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/rdp-manager/` instead. The profile database format changed in RC8. You’ll need the backup to go back to RC7. Update all your computers before syncing the new display settings.
 
@@ -18,37 +18,40 @@ Choose the build for your computer. All downloads are for x86-64.
 
 | System | Download |
 | --- | --- |
-| Ubuntu 24.04, Linux Mint 22.x | [DEB for Ubuntu 24.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.12/rdp-manager_1.0.0-rc.12_ubuntu24.04_amd64.deb) |
-| Ubuntu 26.04, Linux Mint 27 | [DEB for Ubuntu 26.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.12/rdp-manager_1.0.0-rc.12_ubuntu26.04_amd64.deb) |
-| Debian 12 | [DEB for Debian 12](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.12/rdp-manager_1.0.0-rc.12_debian12_amd64.deb) |
-| Debian 13 | [DEB for Debian 13](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.12/rdp-manager_1.0.0-rc.12_debian13_amd64.deb) |
-| Other distributions | [AppImage](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.12/rdp-manager_1.0.0-rc.12_x86_64.AppImage) · [SHA-256](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.12/rdp-manager_1.0.0-rc.12_x86_64.AppImage.sha256) |
+| Ubuntu 24.04, Linux Mint 22.x | [DEB for Ubuntu 24.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_ubuntu24.04_amd64.deb) |
+| Ubuntu 26.04, Linux Mint 27 | [DEB for Ubuntu 26.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_ubuntu26.04_amd64.deb) |
+| Debian 12 | [DEB for Debian 12](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_debian12_amd64.deb) |
+| Debian 13 | [DEB for Debian 13](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_debian13_amd64.deb) |
+| Arch Linux, CachyOS | [pacman (.pkg.tar.zst)](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager-1.0.0rc.13-1-x86_64.pkg.tar.zst) |
+| Other distributions | [AppImage](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_x86_64.AppImage) · [SHA-256](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_x86_64.AppImage.sha256) |
 
 **DEB.** Open a terminal in your download directory. This example uses Mint 22.x or Ubuntu 24.04. For other systems, substitute the name of the package you downloaded.
 
 ```sh
-sudo apt install ./rdp-manager_1.0.0-rc.12_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_1.0.0-rc.13_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
-**RC13 test build for Arch Linux and CachyOS (x86_64).** Install the local package with
+**Arch Linux and CachyOS.** Open a terminal in the directory where you saved the package.
+
 ```bash
 sudo pacman -U ./rdp-manager-1.0.0rc.13-1-x86_64.pkg.tar.zst
+rdp-manager
 ```
 
-The client downloads the package for your channel from GitHub and checks the signed SHA-256 manifest and package. Confirm the pacman installation in the system authorization dialog. Keep your distribution up to date, especially when FFmpeg and ICU change versions. [Build instructions](docs/ARCH.md).
+The client downloads updates from GitHub Releases on your selected channel, **Stable** or **Beta**. Confirm the pacman installation in the system prompt. [Build the package from source](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/ARCH.md)
 
-On first launch, the RC13 AppImage offers to add an application menu entry. Save it in a permanent location first. If you move it, run it again and confirm the shortcut update.
-
-**AppImage.** Save the image and its SHA-256 file in the same directory, then run these commands there.
+**AppImage.** Save the image and its SHA-256 file in the directory where you plan to keep the application. Run these commands there.
 
 ```sh
-sha256sum -c rdp-manager_1.0.0-rc.12_x86_64.AppImage.sha256 &&
-chmod +x rdp-manager_1.0.0-rc.12_x86_64.AppImage &&
-./rdp-manager_1.0.0-rc.12_x86_64.AppImage
+sha256sum -c rdp-manager_1.0.0-rc.13_x86_64.AppImage.sha256 &&
+chmod +x rdp-manager_1.0.0-rc.13_x86_64.AppImage &&
+./rdp-manager_1.0.0-rc.13_x86_64.AppImage
 ```
 
-If FUSE is unavailable, add `--appimage-extract-and-run` to the launch command. Receiving files through the RDP clipboard still requires FUSE. [AppImage compatibility tests](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.12/docs/APPIMAGE.md) (Russian)
+On first launch, you can add a shortcut to the applications menu without administrator privileges. If you move the file, launch it again and confirm the shortcut update.
+
+If FUSE is unavailable, add `--appimage-extract-and-run` to the launch command. Receiving files through the RDP clipboard still requires FUSE. [AppImage compatibility tests](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/APPIMAGE.md) (Russian)
 
 ## Your first connection
 
@@ -67,7 +70,7 @@ Search the sidebar, organize profiles in folders or sort them by name or frequen
 | Enter or leave fullscreen | Press **Ctrl+Shift+F11** |
 | Return keyboard control to your computer | Press **Right Ctrl** or turn off keyboard capture in the toolbar |
 | Connect to another server in fullscreen | Right-click an empty area of the top bar |
-| Move a fullscreen window to another monitor (RC12) | Drag an empty part of the top bar to that monitor, or select it under **☰ → Move to monitor**. If the bar is hidden, move the pointer to the top centre of the screen. |
+| Move a fullscreen window to another monitor | Drag an empty part of the top bar to that monitor, or select it under **☰ → Move to monitor**. If the bar is hidden, move the pointer to the top centre of the screen. |
 | Change resolution or scaling for this tab | Open **☰ → Session display** |
 | Save display settings for future connections | Open **Display and graphics** in the profile |
 
@@ -81,7 +84,7 @@ When you connect or return to a tab, the remote session picks up the Num Lock st
 
 If the network drops, the client tries to reconnect in the same tab. Opening the same profile again replaces its previous tab.
 
-In RC12, open **⋮ → Settings → New sessions** and enable **Close tab on disconnect** to close the tab when you disconnect or sign out on the server. This is off by default. Errors and reconnection attempts keep the tab open.
+Open **⋮ → Settings → New sessions** and enable **Close tab on disconnect** to close the tab when you disconnect or sign out on the server. This is off by default. Errors and reconnection attempts keep the tab open.
 
 ![Right-click connection menu in fullscreen](docs/screenshots/fullscreen-menu.png)
 
@@ -89,13 +92,13 @@ In RC12, open **⋮ → Settings → New sessions** and enable **Close tab on di
 
 **To keep several computers in sync**, open **⋮ → Sync**. Choose Nextcloud / WebDAV or SFTP / SSH. Use the same folder and master password on each computer. For Nextcloud, enter your server address and connect to browse or create a folder. SFTP supports passwords and SSH keys.
 
-Run sync manually or enable it once at startup. If you edit a profile on two computers, you can choose which version to keep. If the server file goes missing, run sync manually on the computer with the most up-to-date profiles. The client backs up the database before recreating the file. [Setup and recovery](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.12/docs/SYNC.md) (Russian)
+Run sync manually or enable it once at startup. If you edit a profile on two computers, you can choose which version to keep. If the server file goes missing, run sync manually on the computer with the most up-to-date profiles. The client backs up the database before recreating the file. [Setup and recovery](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/SYNC.md) (Russian)
 
 When sync deletes a profile on this computer, the client also removes its RDP and RD Gateway passwords. If the keyring is unavailable, the client retries on the next sync.
 
 **For WebDAV**, update every computer that writes to the shared folder. The client uploads changes to a temporary file and verifies its contents before replacing the original. The server must allow `MOVE` and `DELETE`. If the file is already damaged, restore it from version history or a backup.
 
-**To share a few profiles once**, open **⋮ → Import and export** and create an encrypted bundle. Save it to a [folder](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.12/docs/TRANSFER.md), [WebDAV](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.12/docs/WEBDAV.md) or [SFTP](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.12/docs/SFTP.md).
+**To share a few profiles once**, open **⋮ → Import and export** and create an encrypted bundle. Save it to a [folder](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/TRANSFER.md), [WebDAV](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/WEBDAV.md) or [SFTP](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/SFTP.md).
 
 Saved RDP and gateway passwords stay in your computer’s Secret Service. Sync files and exported bundles exclude them.
 
@@ -128,13 +131,13 @@ The app follows the system language and theme. Open **⋮ → Settings** to choo
 
 Open **⋮ → Settings → Update channel**. **Stable** is the default. Choose **Beta** to receive test builds and release candidates as well. Changing channels does not downgrade your installed version. In 0.1.0-63 and RC1, the channel selector is directly in the **⋮** menu.
 
-The client checks at startup or when you select **Check for Updates** in **About**. Before installing, it verifies the signature on the checksum list and checks the downloaded file. DEB updates request authorization through Polkit. Replace AppImage versions 0.1.0-61 and earlier manually.
+The client checks at startup or when you select **Check for Updates** in **About**. Before installing, it verifies the signature on the checksum list and checks the downloaded file. DEB and Arch package updates request authorization through Polkit. Replace AppImage versions 0.1.0-61 and earlier manually.
 
 ## Building from source
 
 The client is written in Rust. It uses GTK4 and libadwaita for the interface and FreeRDP for connections.
 
-To build RC12, [use the v1.0.0-rc.12 tag](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.12). You’ll need Rust and Cargo, pkg-config, and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib.
+To build RC13, [use the v1.0.0-rc.13 tag](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.13). You’ll need Rust and Cargo, pkg-config, and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib.
 
 You’ll also need Wayland Client ≥ 1.20 (`libwayland-dev`).
 
@@ -164,4 +167,4 @@ RDP_MANAGER_PRIVATE_GTK=1 sh scripts/build-deb.sh
 
 </details>
 
-[Testing](docs/TESTING.md) · [H.264 diagnostics](docs/H264.md) · [Signing and publishing](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.12/docs/RELEASE.md) · [Apache 2.0 license](LICENSE)
+[Testing](docs/TESTING.md) · [H.264 diagnostics](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/H264.md) · [Signing and publishing](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/RELEASE.md) · [Apache 2.0 license](LICENSE)
