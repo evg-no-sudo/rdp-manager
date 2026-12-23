@@ -1,19 +1,26 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC12](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.12)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC13](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.13)
 
-**1.0.0-rc.12** is on the **Beta** channel. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
+**1.0.0-rc.13** is on the **Beta** channel. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
 
 ## Before 1.0.0
 
-- [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC10. Retest any reported regressions.
-- [ ] Update from RC11 to RC12 in the app on Beta using both DEB and AppImage. Check that profiles, history and saved passwords remain available and that Stable skips RC12.
+- [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC13. Retest any reported regressions.
+- [ ] Update DEB and AppImage from RC12 to RC13 through Beta. Check that profiles, history and saved passwords remain available and that Stable skips RC13.
 - [ ] Check Num Lock on Windows after signing in, reconnecting and switching tabs.
 - [ ] Check Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
 - [ ] Repeat keyboard capture, file transfers between tabs and reconnection through RD Gateway on Cinnamon, GNOME and KDE Plasma.
-- [ ] Build all four DEBs and the AppImage for 1.0.0, sign the checksum list and verify the packages.
+- [ ] Build all four DEBs, the pacman package and the AppImage for 1.0.0, sign the checksum list and verify the packages.
 
-After publication, we’ll check that both update channels offer 1.0.0 to RC12 users.
+After publication, we’ll check that both update channels offer 1.0.0 to RC13 users.
+
+## What changed in RC13
+
+- Released a pacman package for Arch Linux and CachyOS. We tested GitHub updates for both the pacman package and the AppImage on CachyOS with KDE Plasma on Wayland.
+- Updated the icons and start screen logo. The AppImage now offers to add a shortcut to the applications menu.
+- Fixed overlapping fullscreen menu items ([#8](https://github.com/evg-no-sudo/rdp-manager/issues/8)). We checked the first and subsequent openings on two monitors under X11 and Wayland.
+- Moved the H.264 hardware decoder check into a separate process for Auto and AVC444. If the check times out after three seconds, the client uses the CPU.
 
 ## What we tested in RC12
 
@@ -61,7 +68,7 @@ On X11 and Wayland, we moved a fullscreen session between two virtual monitors u
 - **Graphics.** Compare input latency and H.264 hardware decoding on Intel, AMD and NVIDIA. [Performance tests](docs/PERFORMANCE.md)
 - **Devices and sign-in.** Test reinserting physical PC/SC tokens, printing through CUPS and microphone input on Windows RDS. Explore direct USB redirection and ticket-based Kerberos sign-in without joining the computer to a domain.
 - **Sync.** Local folders already support encrypted bundles. We’d like to add the same two-way sync available over WebDAV and SFTP, then assess SMB.
-- **Packages.** Continue testing AppImage on clean systems with Windows RDS, Secret Service and a physical token. For Flatpak, first check access to files, passwords and devices. Separate packages for Arch and RHEL are still under discussion.
+- **Packages.** Continue testing AppImage on clean systems with Windows RDS, Secret Service and a physical token. For Flatpak, first check access to files, passwords and devices. Check whether the Arch Linux and CachyOS package needs rebuilding when FFmpeg or ICU changes. An RPM for RHEL is still under discussion.
 
 ## Longer term
 
