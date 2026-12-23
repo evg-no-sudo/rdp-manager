@@ -3,6 +3,7 @@ mod i18n;
 mod changelog;
 mod clipboard_files;
 mod display;
+mod gpu;
 mod import_ui;
 mod monitors;
 mod profiles_ui;
@@ -92,6 +93,9 @@ fn install_theme_action(app: &adw::Application) {
 }
 
 fn main() -> gtk::glib::ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe-h264")) {
+        return gpu::child();
+    }
     if std::env::args().skip(1).any(|arg| arg == "--diagnostics") {
         println!("{}", rdp::diagnostics());
         return gtk::glib::ExitCode::SUCCESS;
@@ -148,6 +152,14 @@ fn main() -> gtk::glib::ExitCode {
                     let state = ui::State::new(store);
                     ui::create_window(app, state.clone()).0.present();
                     sync_ui::start(&state);
+                    gtk::glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(80),
+                        move || {
+                            if state.store.has_gpu_profile() {
+                                gpu::start();
+                            }
+                        },
+                    );
                 }
                 Err(error) => {
                     let window = adw::ApplicationWindow::builder()
@@ -170,6 +182,7 @@ fn main() -> gtk::glib::ExitCode {
         }
     });
     let status = app.run();
+    gpu::shutdown();
     if restart_requested.get() {
         use std::os::unix::process::CommandExt;
         drop(app);

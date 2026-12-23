@@ -62,6 +62,7 @@ extern "C" {
         desktop_scale: u32,
         keyboard_layout: u32,
         quality: u32,
+        allow_hw: i32,
         opaque: *mut c_void,
         frame: FrameCallback,
         certificate: CertCallback,
@@ -919,6 +920,7 @@ fn run(
         )
         .into());
     }
+    let gpu = crate::gpu::acquire(config.quality);
     let native = unsafe {
         rdp_manager_new(
             host.as_ptr(),
@@ -942,6 +944,7 @@ fn run(
             u32::from(config.desktop_scale),
             config.keyboard_layout,
             config.quality,
+            i32::from(gpu.is_some()),
             callbacks as *mut _ as *mut c_void,
             frame_callback,
             certificate_callback,
@@ -1094,6 +1097,7 @@ fn run(
     unsafe {
         rdp_manager_free(native);
     }
+    drop(gpu);
     if let Ok(mut guard) = callbacks.mount.lock() {
         guard.take();
     }

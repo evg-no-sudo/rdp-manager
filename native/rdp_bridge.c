@@ -1064,7 +1064,7 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     const char* password, const char* domain, const char* shared_folder, int smartcards, int printers, int audio_playback, int microphone, int legacy_rdp,
     const char* gateway_host, uint16_t gateway_port,
     const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height, uint32_t desktop_scale,
-    uint32_t keyboard_layout, uint32_t quality, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard) {
+    uint32_t keyboard_layout, uint32_t quality, int allow_hw, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard) {
     if (!host || !user || !password || !domain || !shared_folder || !frame || !certificate || !port ||
         !clipboard || !gateway_host || (*gateway_host && !gateway_port) || desktop_scale < 100 || desktop_scale > 500 || !width || !height || width > 8192 || height > 8192 || (uint64_t)width * height > 16777216) return NULL;
     RdpBridge* bridge = calloc(1, sizeof(*bridge));
@@ -1150,7 +1150,7 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     const char* build = freerdp_get_build_config();
     const BOOL h264 = quality != 1 && quality != 3 && build && strstr(build, "WITH_GFX_H264=ON");
     const char* decoder_mode = getenv("RDP_MANAGER_H264_DECODER");
-    const BOOL hw_request = quality != 2 && h264 && strstr(build, "WITH_FFMPEG_HWACCEL=ON") &&
+    const BOOL hw_request = allow_hw && quality != 2 && h264 && strstr(build, "WITH_FFMPEG_HWACCEL=ON") &&
         (!decoder_mode || strcmp(decoder_mode, "software") != 0);
     /* GDI initialization stays ours; FreeRDP uses this setting to request GPU H264.
        The framebuffer still passes through CPU memory, not a zero-copy renderer. */

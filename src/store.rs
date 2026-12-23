@@ -151,6 +151,16 @@ pub struct HistoryEntry {
 }
 
 impl Store {
+    pub fn has_gpu_profile(&self) -> bool {
+        self.0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_options WHERE quality IN (0,4))",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
+    }
+
     pub fn open_default() -> Result<Self> {
         let directory = gtk::glib::user_data_dir().join("rdp-manager");
         fs::create_dir_all(&directory)?;

@@ -37,6 +37,16 @@ fn main() {
     };
     let (library, winpr) = probe(false);
     let mut build = cc::Build::new();
+    println!("cargo:rerun-if-changed=native/h264_probe.c");
+    build.file("native/h264_probe.c");
+    let ff = |name| pkg_config::Config::new().cargo_metadata(false).probe(name);
+    let libs = (ff("libavcodec"), ff("libavutil"));
+    if let (Ok(codec), Ok(util)) = &libs {
+        build
+            .includes(&codec.include_paths)
+            .includes(&util.include_paths)
+            .define("RDPM_HAVE_FFMPEG", None);
+    }
     build
         .file("native/rdp_bridge.c")
         .file("native/wayland_scale.c")
@@ -53,6 +63,10 @@ fn main() {
     build.compile("rdp_manager_bridge");
     // With --as-needed, link FreeRDP after the bridge that references it.
     probe(true);
+    if let (Ok(_), Ok(_)) = libs {
+        println!("cargo:rustc-link-lib=avcodec");
+        println!("cargo:rustc-link-lib=avutil");
+    }
     // Keep system library directories behind the bundled GTK on Debian 12.
     println!("cargo:rustc-link-lib=wayland-client");
 }

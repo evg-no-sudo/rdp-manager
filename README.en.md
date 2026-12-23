@@ -10,6 +10,8 @@ Manage multiple remote desktops on Linux. Connect to Windows over RDP or to Linu
 
 **1.0.0-rc.12 is available on the Beta channel.** You can now move a fullscreen window between monitors and choose whether to close tabs on disconnect.
 
+The RC13 test build adds a background [video decoder check](docs/H264.md) for Auto and AVC444. You can connect and work with software decoding while the check runs.
+
 > **Upgrading from RC7 or earlier?** Close the app and back up `~/.local/share/rdp-manager/` first. If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/rdp-manager/` instead. The profile database format changed in RC8. You’ll need the backup to go back to RC7. Update all your computers before syncing the new display settings.
 
 Choose the build for your computer. All downloads are for x86-64.
