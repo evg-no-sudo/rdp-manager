@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Deb(&'static str),
+    Arch,
     AppImage,
     Manual,
 }
@@ -28,10 +29,18 @@ pub fn target() -> Target {
     let Ok(os_release) = std::fs::read_to_string("/etc/os-release") else {
         return Target::Manual;
     };
-    deb_target(&os_release)
+    let target = package_target(&os_release);
+    if target == Target::Arch
+        && (!Path::new("/usr/bin/pacman").exists()
+            || std::env::current_exe().ok().as_deref()
+                != Some(Path::new("/usr/lib/rdp-manager/rdp-manager")))
+    {
+        return Target::Manual;
+    }
+    target
 }
 
-fn deb_target(os_release: &str) -> Target {
+fn package_target(os_release: &str) -> Target {
     let get = |key| {
         os_release
             .lines()
@@ -39,6 +48,7 @@ fn deb_target(os_release: &str) -> Target {
             .find_map(|(name, value)| (name == key).then(|| value.trim_matches(['"', '\''])))
     };
     match (get("ID"), get("VERSION_ID"), get("UBUNTU_CODENAME")) {
+        (Some("arch" | "cachyos"), _, _) => Target::Arch,
         (Some("ubuntu"), Some("24.04"), _) | (Some("linuxmint"), _, Some("noble")) => {
             Target::Deb("ubuntu24.04")
         }
@@ -134,12 +144,31 @@ fn download(
     max: u64,
     progress: Option<&Progress>,
 ) -> InstallResult<()> {
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("RDPM_QA_ARCH_RELEASE") {
+        let version = crate::build_version();
+        let base = format!(
+            "{}/releases/download/v{version}/",
+            crate::updates::REPOSITORY
+        );
+        let name = url.strip_prefix(&base).ok_or("Unexpected release URL")?;
+        assert_eq!(path.file_name().unwrap(), name);
+        let file = std::fs::File::open(PathBuf::from(dir).join(name))?;
+        let size = file.metadata()?.len();
+        return copy_asset(
+            file,
+            std::fs::File::create(path)?,
+            max,
+            Some(size),
+            progress,
+        );
+    }
     let response = client.get(url).send()?.error_for_status()?;
     let size = response.content_length();
     copy_asset(response, std::fs::File::create(path)?, max, size, progress)
 }
 
-fn image_path() -> InstallResult<PathBuf> {
+pub(crate) fn image_path() -> InstallResult<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("APPDIR").ok_or("Missing APPDIR")?);
     let path = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Missing APPIMAGE")?);
     let app = dir.join("usr/lib/rdp-manager");
@@ -234,9 +263,31 @@ fn appimage_restart(image: &Path, appdir: &Path) -> InstallResult<Command> {
     Ok(command)
 }
 
+// pacman compares 1.0.0rc.13 < 1.0.0. A dash separates pkgrel.
+fn arch_version(version: &str) -> String {
+    format!(
+        "{}-1",
+        version.replace("-rc.", "rc.").replace("-beta.", "beta.")
+    )
+}
+
+fn validate_arch(info: &str, version: &str) -> bool {
+    let valid = |field: &str, expected: &str| {
+        let mut values = info.lines().filter_map(|line| line.strip_prefix(field));
+        values.next() == Some(expected) && values.next().is_none()
+    };
+    valid("pkgname = ", "rdp-manager")
+        && valid("arch = ", "x86_64")
+        && valid("pkgver = ", &arch_version(version))
+}
+
 pub fn install(tag: &str, target: Target, progress: &Progress) -> InstallResult<bool> {
     let version = crate::updates::asset_version(tag).ok_or("Invalid release tag")?;
     let (filename, image) = match target {
+        Target::Arch => (
+            format!("rdp-manager-{}-x86_64.pkg.tar.zst", arch_version(version)),
+            None,
+        ),
         Target::Deb(platform) => (format!("rdp-manager_{version}_{platform}_amd64.deb"), None),
         Target::AppImage => {
             let path = image_path()?;
@@ -303,27 +354,40 @@ pub fn install(tag: &str, target: Target, progress: &Progress) -> InstallResult<
         replace_image(&path, &original, &package)?;
         return Ok(true);
     }
-    let output = Command::new("/usr/bin/dpkg-deb")
-        .arg("--field")
-        .arg(&package)
-        .args(["Package", "Version", "Architecture"])
-        .output()?;
-    let fields = String::from_utf8(output.stdout)?;
-    if !output.status.success()
-        || !fields.lines().eq([
-            "Package: rdp-manager",
-            &format!(
-                "Version: {}",
-                version.replace("-rc.", "~rc.").replace("-beta.", "~beta.")
-            ),
-            "Architecture: amd64",
-        ])
-    {
-        return Err("Unexpected DEB metadata".into());
-    }
+    let args = if target == Target::Arch {
+        let info = Command::new("/usr/bin/bsdtar")
+            .arg("-xOf")
+            .arg(&package)
+            .arg(".PKGINFO")
+            .output()?;
+        if !info.status.success() || !validate_arch(std::str::from_utf8(&info.stdout)?, version) {
+            return Err("Unexpected Arch package metadata".into());
+        }
+        &["/usr/bin/pacman", "--upgrade", "--noconfirm"][..]
+    } else {
+        let output = Command::new("/usr/bin/dpkg-deb")
+            .arg("--field")
+            .arg(&package)
+            .args(["Package", "Version", "Architecture"])
+            .output()?;
+        let fields = String::from_utf8(output.stdout)?;
+        if !output.status.success()
+            || !fields.lines().eq([
+                "Package: rdp-manager",
+                &format!(
+                    "Version: {}",
+                    version.replace("-rc.", "~rc.").replace("-beta.", "~beta.")
+                ),
+                "Architecture: amd64",
+            ])
+        {
+            return Err("Unexpected DEB metadata".into());
+        }
+        &["/usr/bin/apt-get", "--yes", "--no-remove", "install"][..]
+    };
     progress.set(Phase::Installing)?;
     let result = Command::new("/usr/bin/pkexec")
-        .args(["/usr/bin/apt-get", "--yes", "--no-remove", "install"])
+        .args(args)
         .arg(&package)
         .output()?;
     match result.status.code() {
@@ -502,21 +566,60 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Installs a signed local build via Polkit on a dedicated Arch test VM"]
+    fn upgrade_signed_arch() {
+        assert!(std::env::var_os("RDPM_QA_ARCH_RELEASE").is_some());
+        assert_eq!(
+            package_target(&std::fs::read_to_string("/etc/os-release").unwrap()),
+            Target::Arch
+        );
+        assert!(install(
+            &format!("v{}", crate::build_version()),
+            Target::Arch,
+            &Progress::default()
+        )
+        .unwrap());
+        let installed = Command::new("/usr/bin/pacman")
+            .args(["-Q", "rdp-manager"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&installed.stdout).trim(),
+            format!("rdp-manager {}", arch_version(&crate::build_version()))
+        );
+    }
+
+    #[test]
+    fn arch_packages_match_exact_release() {
+        assert_eq!(package_target("ID=cachyos\nID_LIKE=arch"), Target::Arch);
+        assert_eq!(package_target("ID=arch"), Target::Arch);
+        assert_eq!(arch_version("1.0.0"), "1.0.0-1");
+        let p = "pkgname = rdp-manager\npkgver = 1.0.0rc.13-1\narch = x86_64\n";
+        assert!(validate_arch(p, "1.0.0-rc.13"));
+        assert!(!validate_arch(p, "1.0.0-rc.12"));
+        assert!(!validate_arch(&p.replace("x86_64", "arm"), "1.0.0-rc.13"));
+        assert!(!validate_arch(
+            &p.replace("rdp-manager", "other"),
+            "1.0.0-rc.13"
+        ));
+    }
+
+    #[test]
     fn selects_only_matching_platform_and_exact_manifest_asset() {
         assert_eq!(
-            deb_target("ID=linuxmint\nUBUNTU_CODENAME=noble"),
+            package_target("ID=linuxmint\nUBUNTU_CODENAME=noble"),
             Target::Deb("ubuntu24.04")
         );
         assert_eq!(
-            deb_target("ID=ubuntu\nVERSION_ID=26.04"),
+            package_target("ID=ubuntu\nVERSION_ID=26.04"),
             Target::Deb("ubuntu26.04")
         );
         assert_eq!(
-            deb_target("ID=debian\nVERSION_ID=12"),
+            package_target("ID=debian\nVERSION_ID=12"),
             Target::Deb("debian12")
         );
         assert_eq!(
-            deb_target("ID=debian\nVERSION_ID=\"13\""),
+            package_target("ID=debian\nVERSION_ID=\"13\""),
             Target::Deb("debian13")
         );
         let digest = "a".repeat(64);

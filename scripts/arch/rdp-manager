@@ -1,0 +1,4 @@
+#!/bin/sh
+app=/usr/lib/rdp-manager
+export LD_LIBRARY_PATH="$app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec sh "$app/launch-h264.sh" "$app/rdp-manager" "$@"

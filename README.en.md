@@ -31,6 +31,15 @@ sudo apt install ./rdp-manager_1.0.0-rc.12_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
+**RC13 test build for Arch Linux and CachyOS (x86_64).** Install the local package with
+```bash
+sudo pacman -U ./rdp-manager-1.0.0rc.13-1-x86_64.pkg.tar.zst
+```
+
+The client downloads the package for your channel from GitHub and checks the signed SHA-256 manifest and package. Confirm the pacman installation in the system authorization dialog. Keep your distribution up to date, especially when FFmpeg and ICU change versions. [Build instructions](docs/ARCH.md).
+
+On first launch, the RC13 AppImage offers to add an application menu entry. Save it in a permanent location first. If you move it, run it again and confirm the shortcut update.
+
 **AppImage.** Save the image and its SHA-256 file in the same directory, then run these commands there.
 
 ```sh

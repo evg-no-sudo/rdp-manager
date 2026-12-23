@@ -625,7 +625,7 @@ impl FolderPicker {
                             .append(&label(tr!("Нет вложенных папок", "No subfolders")));
                     }
                     for (name, child) in children {
-                        picker.row(&name, "folder-symbolic", child);
+                        picker.row(&name, "rdpm-folder-symbolic", child);
                     }
                     *picker.selected.borrow_mut() = Some(url);
                     dialog.set_response_enabled("select", true);
@@ -753,7 +753,7 @@ impl Form {
         let create = gtk::Button::builder()
             .child(
                 &adw::ButtonContent::builder()
-                    .icon_name("folder-new-symbolic")
+                    .icon_name("rdpm-folder-new-symbolic")
                     .label(tr!("Новая папка…", "New folder…"))
                     .build(),
             )
@@ -1123,7 +1123,7 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
         .use_markup(false)
         .subtitle_lines(2)
         .build();
-    summary.add_prefix(&gtk::Image::from_icon_name("folder-remote-symbolic"));
+    summary.add_prefix(&gtk::Image::from_icon_name("rdpm-folder-remote-symbolic"));
     let overview = adw::PreferencesGroup::new();
     if let Some(c) = &sync_config {
         c.settings.show_summary(&summary);
@@ -1172,7 +1172,7 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
     let browse = gtk::Button::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("folder-open-symbolic")
+                .icon_name("rdpm-folder-open-symbolic")
                 .label(tr!(
                     "Подключиться и выбрать папку…",
                     "Connect and choose folder…"
@@ -1235,7 +1235,7 @@ pub fn present(parent: &adw::ApplicationWindow, state: Rc<State>) -> adw::Dialog
     let go = gtk::Button::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("view-refresh-symbolic")
+                .icon_name("rdpm-view-refresh-symbolic")
                 .label(tr!("Синхронизировать сейчас", "Sync now"))
                 .build(),
         )

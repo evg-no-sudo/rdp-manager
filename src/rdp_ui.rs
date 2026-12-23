@@ -758,7 +758,7 @@ fn open(
     capture.set_focus_on_click(false);
     capture.set_sensitive(false);
     toolbar.append(&capture);
-    let fullscreen = gtk::Button::from_icon_name("view-fullscreen-symbolic");
+    let fullscreen = gtk::Button::from_icon_name("rdpm-view-fullscreen-symbolic");
     fullscreen.set_tooltip_text(Some(tr!(
         "Полный экран / выход (Ctrl+Shift+F11)",
         "Toggle Full Screen (Ctrl+Shift+F11)"
@@ -781,7 +781,7 @@ fn open(
             let update = |window: &gtk::Window, button: &gtk::Button| {
                 let (icon, tooltip) = if window.is_fullscreen() {
                     (
-                        "view-restore-symbolic",
+                        "rdpm-view-restore-symbolic",
                         tr!(
                             "Выйти из полного экрана (Ctrl+Shift+F11)",
                             "Exit Full Screen (Ctrl+Shift+F11)"
@@ -789,7 +789,7 @@ fn open(
                     )
                 } else {
                     (
-                        "view-fullscreen-symbolic",
+                        "rdpm-view-fullscreen-symbolic",
                         tr!(
                             "Полный экран (Ctrl+Shift+F11)",
                             "Full Screen (Ctrl+Shift+F11)"
@@ -849,7 +849,7 @@ fn open(
     });
     text_mode.set_tooltip_text(Some(tr!("Передача текста по локальной раскладке. Для xrdp оставьте выключенным и переключайте раскладку на удалённом ПК.", "Send text based on the local layout. For xrdp, switch layouts on the remote desktop with this option off.")));
     let options = gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
+        .icon_name("rdpm-open-menu-symbolic")
         .tooltip_text(tr!("Действия сеанса", "Session Actions"))
         .build();
     let popover = gtk::Popover::new();
@@ -869,7 +869,7 @@ fn open(
         });
         options_box.append(button);
     }
-    crate::monitors::add_picker(&options_box, &popover);
+    crate::monitors::add_picker(&options_box, &options);
     options_box.append(&layout_label);
     options_box.append(&text_mode);
     popover.set_child(Some(&options_box));

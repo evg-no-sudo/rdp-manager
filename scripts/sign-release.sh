@@ -28,6 +28,10 @@ debian12="rdp-manager_${version}_debian12_amd64.deb"
 if [ -f "$debian12" ]; then
     sha256sum -- "$debian12" >> "$temp/SHA256SUMS"
 fi
+arch="rdp-manager-$(printf '%s' "$version" | tr -d '-')-1-x86_64.pkg.tar.zst"
+if [ -f "$arch" ]; then
+    sha256sum -- "$arch" >> "$temp/SHA256SUMS"
+fi
 appimage="rdp-manager_${version}_x86_64.AppImage"
 if [ -f "$appimage" ]; then
     sha256sum -- "$appimage" >> "$temp/SHA256SUMS"

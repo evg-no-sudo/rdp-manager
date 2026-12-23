@@ -1,4 +1,15 @@
 fn main() {
+    println!("cargo:rerun-if-changed=data/icons.gresource.xml");
+    println!("cargo:rerun-if-changed=data/symbols");
+    println!("cargo:rerun-if-changed=data/icons/hicolor/scalable");
+    let dest =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icons.gresource");
+    assert!(std::process::Command::new("glib-compile-resources")
+        .args(["--sourcedir=data", "data/icons.gresource.xml", "--target"])
+        .arg(dest)
+        .status()
+        .expect("glib-compile-resources required")
+        .success());
     println!("cargo:rerun-if-changed=native/clipboard_limits.h");
     let mut constants = String::new();
     for line in include_str!("native/clipboard_limits.h").lines() {

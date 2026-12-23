@@ -25,6 +25,9 @@ image = f"rdp-manager_{version}_x86_64.AppImage"
 expected = {f"rdp-manager_{version}_{os}_amd64.deb"
             for os in ("debian12", "debian13", "ubuntu24.04", "ubuntu26.04")}
 expected.update([image, image + ".sha256", "SHA256SUMS", "SHA256SUMS.sig"])
+arch = f"rdp-manager-{version.replace('-','')}-1-x86_64.pkg.tar.zst"
+if (dist / arch).is_file():
+    expected.add(arch)
 for asset in release["assets"]:
     name = asset["name"]
     if name not in expected or asset["state"] != "uploaded":
@@ -36,4 +39,4 @@ for asset in release["assets"]:
         sys.exit(f"Mismatch: {name}")
 if expected:
     sys.exit(f"Missing assets: {expected}")
-print("Verified all eight assets:", release["html_url"])
+print("Verified all release assets:", release["html_url"])

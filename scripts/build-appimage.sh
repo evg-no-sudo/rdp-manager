@@ -31,6 +31,11 @@ test -f "$app/runtime/lib/libgtk-4.so.1"
 # Include Debian 12 libraries with versioned SONAMEs that differ across distros.
 # Use the host's glibc, display stack, GPU drivers and desktop services.
 system_lib=/usr/lib/x86_64-linux-gnu
+# The host may have no GdkPixbuf SVG loader, or one for a different ABI.
+modules="$system_lib/gdk-pixbuf-2.0/2.10.0"
+install -m 644 "$modules/loaders/libpixbufloader-svg.so" "$app/lib/"
+sed -n '/libpixbufloader-svg.so"/,/^$/p' "$modules/loaders.cache" | tail -n +2 > "$app/lib/svg.cache"
+test -s "$app/lib/svg.cache"
 for soname in \
     libappstream.so.4 libavcodec.so.59 libavutil.so.57 libswscale.so.6 \
     libicuuc.so.72 libicudata.so.72 libjpeg.so.62 libswresample.so.4 \

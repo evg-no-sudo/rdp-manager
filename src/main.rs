@@ -2,6 +2,7 @@
 mod i18n;
 mod changelog;
 mod clipboard_files;
+mod desktop;
 mod display;
 mod gpu;
 mod import_ui;
@@ -100,6 +101,7 @@ fn main() -> gtk::glib::ExitCode {
         println!("{}", rdp::diagnostics());
         return gtk::glib::ExitCode::SUCCESS;
     }
+    desktop::resources();
     let app = adw::Application::builder().application_id(APP_ID).build();
     let restart_requested = std::rc::Rc::new(std::cell::Cell::new(false));
     let restart = gtk::gio::SimpleAction::new("restart-after-update", None);
@@ -122,6 +124,7 @@ fn main() -> gtk::glib::ExitCode {
         updates::install_channel_action(app);
         i18n::install_action(app);
         if let Some(display) = gtk::gdk::Display::default() {
+            gtk::IconTheme::for_display(&display).add_resource_path("/io/github/rdpmanager/RdpManager/icons");
             let css = gtk::CssProvider::new();
             css.load_from_string("button.fullscreen-server { min-height: 0; padding: 3px 8px; }
                 progressbar.update-line trough, progressbar.update-line progress { min-height: 3px; min-width: 0; }
@@ -150,7 +153,9 @@ fn main() -> gtk::glib::ExitCode {
             match store::Store::open_default() {
                 Ok(store) => {
                     let state = ui::State::new(store);
-                    ui::create_window(app, state.clone()).0.present();
+                    let (window, _) = ui::create_window(app, state.clone());
+                    window.present();
+                    desktop::offer(&window);
                     sync_ui::start(&state);
                     gtk::glib::timeout_add_local_once(
                         std::time::Duration::from_millis(80),

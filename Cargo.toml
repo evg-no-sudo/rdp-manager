@@ -7,6 +7,7 @@ edition = "2021"
 rust-version = "1.80"
 
 [dependencies]
+gdk-pixbuf = { version = "0.20", features = ["v2_40"] }
 gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
 rusqlite = "0.32"

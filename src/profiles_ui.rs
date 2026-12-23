@@ -79,7 +79,7 @@ fn folder_header(state: &Rc<State>, folder: &str) -> gtk::ListBoxRow {
     title.add_css_class("heading");
     heading.append(&title);
     if !folder.is_empty() {
-        let rename = gtk::Button::from_icon_name("document-edit-symbolic");
+        let rename = gtk::Button::from_icon_name("rdpm-document-edit-symbolic");
         rename.set_tooltip_text(Some(tr!("Переименовать папку", "Rename Folder")));
         rename.add_css_class("flat");
         let state = state.clone();
@@ -239,13 +239,13 @@ pub fn refresh(state: &Rc<State>) {
                         "Open profile settings"
                     )));
                     let connect = gtk::Button::builder()
-                        .icon_name("media-playback-start-symbolic")
+                        .icon_name("rdpm-media-playback-start-symbolic")
                         .tooltip_text(tr!("Подключиться", "Connect"))
                         .valign(gtk::Align::Center)
                         .build();
                     row.add_suffix(&connect);
                     let more = gtk::MenuButton::builder()
-                        .icon_name("view-more-symbolic")
+                        .icon_name("rdpm-view-more-symbolic")
                         .valign(gtk::Align::Center)
                         .tooltip_text(tr!("Действия с подключением", "Connection Actions"))
                         .build();
@@ -450,7 +450,7 @@ fn edit_draft(
     let known: std::collections::BTreeSet<_> = folders.values().map(String::as_str).collect();
     if !known.is_empty() {
         let choices = gtk::MenuButton::builder()
-            .icon_name("folder-open-symbolic")
+            .icon_name("rdpm-folder-open-symbolic")
             .tooltip_text(tr!(
                 "Выбрать существующую папку",
                 "Choose an existing folder"
@@ -599,13 +599,13 @@ fn edit_draft(
         .text(&options.shared_folder)
         .build();
     let browse_folder = gtk::Button::builder()
-        .icon_name("folder-open-symbolic")
+        .icon_name("rdpm-folder-open-symbolic")
         .tooltip_text(tr!("Выбрать папку", "Choose Folder"))
         .valign(gtk::Align::Center)
         .build();
     shared_folder.add_suffix(&browse_folder);
     let clear_folder = gtk::Button::builder()
-        .icon_name("edit-clear-symbolic")
+        .icon_name("rdpm-edit-clear-symbolic")
         .tooltip_text(tr!("Отключить общую папку", "Disable Shared Folder"))
         .valign(gtk::Align::Center)
         .build();
@@ -758,7 +758,7 @@ fn edit_draft(
     let save = gtk::Button::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("document-save-symbolic")
+                .icon_name("rdpm-document-save-symbolic")
                 .label(tr!("Сохранить", "Save"))
                 .build(),
         )
@@ -892,7 +892,7 @@ fn edit_draft(
         let popover = gtk::Popover::new();
         popover.set_child(Some(&actions));
         let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
+            .icon_name("rdpm-view-more-symbolic")
             .popover(&popover)
             .tooltip_text(tr!("Действия с профилем", "Profile actions"))
             .build();

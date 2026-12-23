@@ -40,11 +40,16 @@ fn move_to(window: &gtk::Window, target: &gdk::Monitor) {
     }
 }
 
-pub fn add_picker(container: &gtk::Box, menu: &gtk::Popover) {
+pub fn add_picker(container: &gtk::Box, trigger: &gtk::MenuButton) {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
     container.append(&list);
-    // Enumerate on each opening, including after hotplug and tab transfers.
-    menu.connect_show(move |menu| {
+    // Populate before GTK measures the popup. Changing its size in "show"
+    // leaves the first Wayland popup with the previous allocation.
+    trigger.set_create_popup_func(move |trigger| {
+        let Some(menu) = trigger.popover() else {
+            return;
+        };
+
         while let Some(row) = list.first_child() {
             list.remove(&row);
         }
@@ -251,12 +256,15 @@ fn gtk_fullscreen_monitors() {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
     // Match the session menu, which also has fixed actions before the picker.
     list.append(&gtk::Button::with_label("Move to New Window"));
-    add_picker(&list, &menu);
+
     menu.set_child(Some(&list));
     let button = gtk::MenuButton::builder()
         .popover(&menu)
-        .icon_name("open-menu-symbolic")
+        .icon_name("rdpm-open-menu-symbolic")
         .build();
+    add_picker(&list, &button);
+    let footer = gtk::CheckButton::with_label("Text mode");
+    list.append(&footer);
     bar.set_end_action_widget(Some(&button));
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.append(&bar);
@@ -274,7 +282,16 @@ fn gtk_fullscreen_monitors() {
     assert!(!empty_space(&bar, bar.width() as f64 - 18., 20.));
     button.popup();
     wait();
-    let rows = list.last_child().unwrap();
+    let rows = footer.prev_sibling().unwrap();
+    let first_height = list.height();
+    assert!(rows.height() > 0);
+    let area = rows.compute_bounds(&list).unwrap();
+    assert!(area.y() + area.height() <= footer.compute_bounds(&list).unwrap().y());
+    button.popdown();
+    wait();
+    button.popup();
+    wait();
+    assert_eq!(list.height(), first_height);
     assert!(rows.is_visible());
     let target = rows.first_child().unwrap().next_sibling().unwrap();
     let target = if target.is_sensitive() {

@@ -33,7 +33,8 @@ for os in ubuntu24.04 ubuntu26.04 debian12 debian13; do
     cp -- "$dist/$f" "$stage/"
 done
 image="rdp-manager_${version}_x86_64.AppImage"
-for f in "$image" SHA256SUMS SHA256SUMS.sig notes.md; do
+arch="rdp-manager-${version/-/}-1-x86_64.pkg.tar.zst"
+for f in "$arch" "$image" SHA256SUMS SHA256SUMS.sig notes.md; do
     test -s "$dist/$f"
     cp -- "$dist/$f" "$stage/"
 done
@@ -41,7 +42,7 @@ git -C "$stage" config user.name "RDP Manager Releases"
 git -C "$stage" config user.email "evg-no-sudo@users.noreply.github.com"
 cd "$stage"
 openssl pkeyutl -verify -pubin -rawin -inkey "$work/public.pem" -in SHA256SUMS -sigfile SHA256SUMS.sig
-diff -u <(printf '%s\n' *.deb "$image" | LC_ALL=C sort) <(cut -c67- SHA256SUMS | LC_ALL=C sort)
+diff -u <(printf '%s\n' *.deb "$arch" "$image" | LC_ALL=C sort) <(cut -c67- SHA256SUMS | LC_ALL=C sort)
 sha256sum --strict -c SHA256SUMS
 sha256sum "$image" > "$image.sha256"
 cat >.github/workflows/beta.yml <<'YAML'
@@ -73,7 +74,7 @@ jobs:
           git checkout --detach "$GITHUB_SHA"
           git show "$SOURCE:data/release-signing-public.pem" > "$RUNNER_TEMP/public.pem"
           openssl pkeyutl -verify -pubin -rawin -inkey "$RUNNER_TEMP/public.pem" -in SHA256SUMS -sigfile SHA256SUMS.sig
-          diff -u <(printf '%s\n' *.deb *.AppImage | LC_ALL=C sort) <(cut -c67- SHA256SUMS | LC_ALL=C sort)
+          diff -u <(printf '%s\n' *.deb *.pkg.tar.zst *.AppImage | LC_ALL=C sort) <(cut -c67- SHA256SUMS | LC_ALL=C sort)
           sha256sum --strict -c SHA256SUMS
           sha256sum --strict -c *.AppImage.sha256
       - name: Publish only to Beta
@@ -82,11 +83,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$TAG" --verify-tag --prerelease --latest=false --title "Linux RDP Manager ${TAG#v}" --notes-file notes.md *.deb *.AppImage *.AppImage.sha256 SHA256SUMS SHA256SUMS.sig
-          gh release view "$TAG" --json isDraft,isPrerelease,assets | jq -e '(.isDraft|not) and .isPrerelease and (.assets | length == 8)'
+          gh release create "$TAG" --verify-tag --prerelease --latest=false --title "Linux RDP Manager ${TAG#v}" --notes-file notes.md *.deb *.pkg.tar.zst *.AppImage *.AppImage.sha256 SHA256SUMS SHA256SUMS.sig
+          gh release view "$TAG" --json isDraft,isPrerelease,assets | jq -e '(.isDraft|not) and .isPrerelease and (.assets | length == 9)'
 YAML
 sed -i "s/BRANCH_NAME/$branch/g;s/TAG_NAME/$tag/g;s/SOURCE_SHA/$sha/g" .github/workflows/beta.yml
-git add -f .github/workflows/beta.yml notes.md SHA256SUMS SHA256SUMS.sig *.deb *.AppImage *.AppImage.sha256
+git add -f .github/workflows/beta.yml notes.md SHA256SUMS SHA256SUMS.sig *.deb *.pkg.tar.zst *.AppImage *.AppImage.sha256
 git commit -qm "Stage signed $tag for GitHub Releases"
 printf 'Staging branch %s at %s\n' "$branch" "$(git rev-parse HEAD)"
 git fetch -q --no-tags "$OLDPWD" "$sha"

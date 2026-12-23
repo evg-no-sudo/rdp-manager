@@ -573,7 +573,7 @@ fn create_session_window(
     let header_end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     header_end.set_valign(gtk::Align::Center);
     let toggle = gtk::ToggleButton::builder()
-        .icon_name("sidebar-show-symbolic")
+        .icon_name("rdpm-sidebar-show-symbolic")
         .tooltip_text(tr!("Показать профили", "Show profiles"))
         .active(true)
         .build();
@@ -686,7 +686,7 @@ fn create_session_window(
     info.append(Some(tr!("О программе…", "About…")), Some("win.about"));
     menu.append_section(None, &info);
     let more = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
+        .icon_name("rdpm-view-more-symbolic")
         .tooltip_text(tr!("Дополнительные действия", "More Actions"))
         .menu_model(&menu)
         .build();
@@ -922,7 +922,7 @@ fn create_session_window(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_hexpand(true);
     let empty = adw::StatusPage::builder()
-        .icon_name("network-server-symbolic")
+        .icon_name("rdpm-welcome")
         .title(tr!("Нет открытых подключений", "No Open Connections"))
         .description(tr!(
             "Выберите подключение в боковой панели.",
@@ -1009,7 +1009,7 @@ fn create_session_window(
         .halign(gtk::Align::Fill)
         .build();
     let pin = gtk::ToggleButton::builder()
-        .icon_name("view-pin-symbolic")
+        .icon_name("rdpm-view-pin-symbolic")
         .tooltip_text(tr!("Открепить панель", "Unpin Toolbar"))
         .active(true)
         .focus_on_click(false)

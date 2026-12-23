@@ -1,0 +1,20 @@
+<gresources>
+  <gresource prefix="/io/github/rdpmanager/RdpManager/icons">
+    <file alias="scalable/actions/rdpm-sidebar-show-symbolic.svg">symbols/rdpm-sidebar-show-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-view-pin-symbolic.svg">symbols/rdpm-view-pin-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-view-fullscreen-symbolic.svg">symbols/rdpm-view-fullscreen-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-view-restore-symbolic.svg">symbols/rdpm-view-restore-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-open-menu-symbolic.svg">symbols/rdpm-open-menu-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-view-more-symbolic.svg">symbols/rdpm-view-more-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-media-playback-start-symbolic.svg">symbols/rdpm-media-playback-start-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-document-edit-symbolic.svg">symbols/rdpm-document-edit-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-view-refresh-symbolic.svg">symbols/rdpm-view-refresh-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-folder-remote-symbolic.svg">symbols/rdpm-folder-remote-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-folder-open-symbolic.svg">symbols/rdpm-folder-open-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-folder-new-symbolic.svg">symbols/rdpm-folder-new-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-folder-symbolic.svg">symbols/rdpm-folder-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-document-save-symbolic.svg">symbols/rdpm-document-save-symbolic.svg</file>
+    <file alias="scalable/actions/rdpm-edit-clear-symbolic.svg">symbols/rdpm-edit-clear-symbolic.svg</file>
+    <file alias="scalable/apps/rdpm-welcome.svg">icons/hicolor/scalable/apps/io.github.rdpmanager.RdpManager.svg</file>
+  </gresource>
+</gresources>
