@@ -1,19 +1,29 @@
 # Roadmap
 
-[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC13](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.13)
+[Русский](ROADMAP.md) · [Project overview](README.en.md) · [Download RC15](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.15)
 
-**1.0.0-rc.13** is on the **Beta** channel. On December 25 we’ll review feedback and the results of the final checks. We’ll publish **1.0.0 Stable** if those checks pass and no blocking issues remain.
+**1.0.0-rc.15** is available on **Beta**. We’ll release **1.0.0 Stable** once we’ve completed the remaining checks and resolved any blocking issues.
 
 ## Before 1.0.0
 
-- [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC13. Retest any reported regressions.
-- [ ] Update DEB and AppImage from RC12 to RC13 through Beta. Check that profiles, history and saved passwords remain available and that Stable skips RC13.
+- [ ] Review [GitHub issues](https://github.com/evg-no-sudo/rdp-manager/issues) and comments since RC15. Retest any reported regressions.
+- [ ] Update DEB, AppImage and pacman installations from RC14 to RC15 through Beta. Check profiles, history and saved passwords after updating all package formats.
 - [ ] Check Num Lock on Windows after signing in, reconnecting and switching tabs.
 - [ ] Check Windows UI scaling, text clarity and pointer alignment at 4K. Move the window between physical monitors with different scale factors on X11 and Wayland.
 - [ ] Repeat keyboard capture, file transfers between tabs and reconnection through RD Gateway on Cinnamon, GNOME and KDE Plasma.
 - [ ] Build all four DEBs, the pacman package and the AppImage for 1.0.0, sign the checksum list and verify the packages.
 
-After publication, we’ll check that both update channels offer 1.0.0 to RC13 users.
+After publication, we’ll check that both update channels offer 1.0.0 to RC15 users.
+
+## What changed in RC15
+
+- The main window reopens maximized if you closed it that way. On X11 it also remembers its position and ignores coordinates on disconnected displays. On Wayland the compositor handles placement.
+
+## What changed in RC14
+
+- Added client-side scaling for servers that ignore the requested scale. Tested window resizing and fullscreen at 150% on KDE Plasma under Wayland with two Linux RDP servers.
+- The app waits for RDP sessions to disconnect on exit.
+- Verified the signed checksums for all six downloads and tested an AppImage upgrade from RC13 to RC14. Beta offers RC14 and Stable skips it.
 
 ## What changed in RC13
 
