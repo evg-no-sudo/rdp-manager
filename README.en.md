@@ -139,6 +139,8 @@ The client checks at startup or when you select **Check for Updates** in **About
 
 ## Building from source
 
+We develop and publish beta builds from [`develop`](https://github.com/evg-no-sudo/rdp-manager/tree/develop). For a new feature, branch from `develop` into `feature/*` and open a pull request against `develop`. We reserve `main` for stable releases. The first stable release is still in preparation.
+
 The client is written in Rust. It uses GTK4 and libadwaita for the interface and FreeRDP for connections.
 
 To build RC15, [use the v1.0.0-rc.15 tag](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.15). You’ll need Rust and Cargo, pkg-config, and development packages for GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL and zlib.

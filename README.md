@@ -139,6 +139,8 @@ chmod +x rdp-manager_1.0.0-rc.15_x86_64.AppImage &&
 
 ## Сборка из исходников
 
+Разработка и выпуск бета-версий идут в [`develop`](https://github.com/evg-no-sudo/rdp-manager/tree/develop). Для отдельной задачи создайте ветку `feature/*` от `develop` и направьте pull request обратно в `develop`. Ветку `main` оставляем для стабильных выпусков. Первый стабильный релиз пока готовится.
+
 Клиент написан на Rust. Для интерфейса используем GTK4 и libadwaita, для подключения — FreeRDP.
 
 Для сборки именно RC15 [скачайте исходники по тегу v1.0.0-rc.15](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.15). Понадобятся Rust и Cargo, pkg-config и пакеты для разработки GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL и zlib.
