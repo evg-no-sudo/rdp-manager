@@ -28,6 +28,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native/rdp_bridge.c");
     println!("cargo:rerun-if-changed=native/rdp_bridge.h");
     println!("cargo:rerun-if-changed=native/wayland_scale.c");
+    println!("cargo:rerun-if-changed=native/window_position.c");
     let wayland = pkg_config::Config::new()
         .cargo_metadata(false)
         .atleast_version("1.20")
@@ -61,6 +62,7 @@ fn main() {
     build
         .file("native/rdp_bridge.c")
         .file("native/wayland_scale.c")
+        .file("native/window_position.c")
         .includes(wayland.include_paths)
         .std("gnu11")
         .warnings(true);

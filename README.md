@@ -1,6 +1,6 @@
 # Linux RDP Manager
 
-[English](README.en.md) · [Скачать RC13](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.13) · [Все выпуски](https://github.com/evg-no-sudo/rdp-manager/releases) · [Планы](ROADMAP.md)
+[English](README.en.md) · [Скачать RC15](https://github.com/evg-no-sudo/rdp-manager/releases/tag/v1.0.0-rc.15) · [Все выпуски](https://github.com/evg-no-sudo/rdp-manager/releases) · [Планы](ROADMAP.md)
 
 RDP-клиент для Linux. Открывайте рабочие столы Windows и Linux с xrdp во вкладках и переносите их в отдельные окна без переподключения.
 
@@ -8,9 +8,9 @@ RDP-клиент для Linux. Открывайте рабочие столы Wi
 
 ## Установка
 
-**В канале Beta доступна 1.0.0-rc.13.** Для Arch Linux и CachyOS теперь есть пакет pacman. В AppImage обновили значки и логотип на стартовом экране. На компьютерах с несколькими мониторами исправили наложение пунктов при первом открытии полноэкранного меню ([#8](https://github.com/evg-no-sudo/rdp-manager/issues/8)).
+**В канале Beta доступна 1.0.0-rc.15.** Если закрыть главное окно развёрнутым, при следующем запуске оно снова развернётся. На X11 клиент также запоминает положение обычного окна. На Wayland размещением управляет оконный менеджер.
 
-В режимах «Авто» и AVC444 клиент [проверяет аппаратное декодирование H.264](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/H264.md) в отдельном процессе. Подключаться можно сразу. Если проверка ещё идёт или завершилась ошибкой, сеанс работает на CPU до отключения.
+В режимах «Авто» и AVC444 клиент [проверяет аппаратное декодирование H.264](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/H264.md) в отдельном процессе. Подключаться можно сразу. Если проверка ещё идёт или завершилась ошибкой, сеанс работает на CPU до отключения.
 
 > **Если обновляетесь с RC7 или более ранней версии**, закройте клиент и сохраните копию каталога `~/.local/share/rdp-manager/`. Если задана переменная `XDG_DATA_HOME`, каталог находится в `$XDG_DATA_HOME/rdp-manager/`. Формат базы профилей изменился в RC8. Для возврата к RC7 понадобится старая копия. Перед синхронизацией новых параметров экрана обновите клиент на всех компьютерах.
 
@@ -18,40 +18,40 @@ RDP-клиент для Linux. Открывайте рабочие столы Wi
 
 | Система | Скачать |
 | --- | --- |
-| Ubuntu 24.04, Linux Mint 22.x | [DEB для Ubuntu 24.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_ubuntu24.04_amd64.deb) |
-| Ubuntu 26.04, Linux Mint 27 | [DEB для Ubuntu 26.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_ubuntu26.04_amd64.deb) |
-| Debian 12 | [DEB для Debian 12](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_debian12_amd64.deb) |
-| Debian 13 | [DEB для Debian 13](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_debian13_amd64.deb) |
-| Arch Linux, CachyOS | [pacman (.pkg.tar.zst)](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager-1.0.0rc.13-1-x86_64.pkg.tar.zst) |
-| Другие дистрибутивы | [AppImage](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_x86_64.AppImage) · [SHA-256](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.13/rdp-manager_1.0.0-rc.13_x86_64.AppImage.sha256) |
+| Ubuntu 24.04, Linux Mint 22.x | [DEB для Ubuntu 24.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager_1.0.0-rc.15_ubuntu24.04_amd64.deb) |
+| Ubuntu 26.04, Linux Mint 27 | [DEB для Ubuntu 26.04](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager_1.0.0-rc.15_ubuntu26.04_amd64.deb) |
+| Debian 12 | [DEB для Debian 12](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager_1.0.0-rc.15_debian12_amd64.deb) |
+| Debian 13 | [DEB для Debian 13](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager_1.0.0-rc.15_debian13_amd64.deb) |
+| Arch Linux, CachyOS | [pacman (.pkg.tar.zst)](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager-1.0.0rc.15-1-x86_64.pkg.tar.zst) |
+| Другие дистрибутивы | [AppImage](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager_1.0.0-rc.15_x86_64.AppImage) · [SHA-256](https://github.com/evg-no-sudo/rdp-manager/releases/download/v1.0.0-rc.15/rdp-manager_1.0.0-rc.15_x86_64.AppImage.sha256) |
 
 **DEB.** Откройте терминал в папке загрузки. Пример для Mint 22.x и Ubuntu 24.04 приведён ниже. Для другой системы подставьте имя скачанного пакета.
 
 ```sh
-sudo apt install ./rdp-manager_1.0.0-rc.13_ubuntu24.04_amd64.deb
+sudo apt install ./rdp-manager_1.0.0-rc.15_ubuntu24.04_amd64.deb
 rdp-manager
 ```
 
 **Arch Linux и CachyOS.** Откройте терминал в папке со скачанным пакетом.
 
 ```bash
-sudo pacman -U ./rdp-manager-1.0.0rc.13-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rdp-manager-1.0.0rc.15-1-x86_64.pkg.tar.zst
 rdp-manager
 ```
 
-Клиент скачивает обновления из GitHub Releases по выбранному каналу **Stable** или **Beta**. Установку через pacman нужно подтвердить в системном окне. [Как собрать пакет самостоятельно](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/ARCH.md)
+Клиент скачивает обновления из GitHub Releases по выбранному каналу **Stable** или **Beta**. Установку через pacman нужно подтвердить в системном окне. [Как собрать пакет самостоятельно](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/ARCH.md)
 
 **AppImage.** Сохраните образ и файл SHA-256 в одной папке, откуда будете запускать клиент. Выполните в ней следующие команды.
 
 ```sh
-sha256sum -c rdp-manager_1.0.0-rc.13_x86_64.AppImage.sha256 &&
-chmod +x rdp-manager_1.0.0-rc.13_x86_64.AppImage &&
-./rdp-manager_1.0.0-rc.13_x86_64.AppImage
+sha256sum -c rdp-manager_1.0.0-rc.15_x86_64.AppImage.sha256 &&
+chmod +x rdp-manager_1.0.0-rc.15_x86_64.AppImage &&
+./rdp-manager_1.0.0-rc.15_x86_64.AppImage
 ```
 
 При первом запуске можно добавить ярлык в меню приложений без прав администратора. Если перенесёте файл, запустите его снова и подтвердите обновление ярлыка.
 
-Если FUSE недоступен, добавьте к команде запуска `--appimage-extract-and-run`. Для приёма файлов через буфер обмена FUSE всё равно нужен. [Где проверяли AppImage](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/APPIMAGE.md)
+Если FUSE недоступен, добавьте к команде запуска `--appimage-extract-and-run`. Для приёма файлов через буфер обмена FUSE всё равно нужен. [Где проверяли AppImage](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/APPIMAGE.md)
 
 ## Первое подключение
 
@@ -78,7 +78,7 @@ chmod +x rdp-manager_1.0.0-rc.13_x86_64.AppImage &&
 
 Масштаб интерфейса удалённой ОС задаётся отдельно, от 100 до 200%. Изменение разрешения и масштаба без переподключения зависит от сервера. Если сервер пропустил запрос на изменение разрешения, клиент повторит его один раз.
 
-**В тестовой сборке RC14** для Linux-серверов с мелким текстом выберите **По размеру окна → Масштабирование → На клиенте**. Оставьте **Масштаб → Авто**, чтобы использовать масштаб монитора, или выберите процент вручную. Клиент запрашивает меньше пикселей и увеличивает изображение. Текст может стать чуть мягче. Для изменения размера во время сеанса сервер должен поддерживать динамическое разрешение.
+**Для xrdp** выберите **Масштабирование → На клиенте**, если сервер игнорирует заданный масштаб. Оставьте **Масштаб → Авто**, чтобы использовать масштаб монитора, или выберите процент вручную. Клиент запрашивает меньше пикселей и увеличивает изображение. Текст может стать чуть мягче. Для изменения размера во время сеанса сервер должен поддерживать динамическое разрешение.
 
 В режиме **Масштабирование → Авто** клиент берёт масштабирование на себя, если сервер сообщает тип ОС Unix. Некоторые Linux-серверы указывают Windows или не передают тип ОС. В таких случаях выберите **На клиенте** вручную. Для Windows можно оставить **Авто**.
 
@@ -96,13 +96,13 @@ chmod +x rdp-manager_1.0.0-rc.13_x86_64.AppImage &&
 
 **Если вы работаете на нескольких компьютерах**, откройте **⋮ → Синхронизация**. Выберите Nextcloud / WebDAV или SFTP / SSH. На всех компьютерах укажите одну папку и один мастер-пароль. Для Nextcloud можно ввести адрес сервера, подключиться и выбрать или создать папку. Для SFTP доступны пароль и SSH-ключ.
 
-Синхронизация запускается по кнопке и, если включить эту опцию, один раз при старте программы. Если профиль изменили на двух компьютерах, клиент предложит выбрать версию. Если файл пропал с сервера, запустите синхронизацию вручную на ПК с актуальными данными. Перед созданием нового файла клиент сохранит резервную копию базы. [Настройка и восстановление](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/SYNC.md)
+Синхронизация запускается по кнопке и, если включить эту опцию, один раз при старте программы. Если профиль изменили на двух компьютерах, клиент предложит выбрать версию. Если файл пропал с сервера, запустите синхронизацию вручную на ПК с актуальными данными. Перед созданием нового файла клиент сохранит резервную копию базы. [Настройка и восстановление](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/SYNC.md)
 
 Когда синхронизация удаляет профиль на этом компьютере, клиент удаляет и его пароли RDP и RD Gateway. Если хранилище недоступно, клиент повторит попытку при следующей синхронизации.
 
 **Для WebDAV** обновите клиент на всех компьютерах, которые записывают данные в общую папку. Клиент загружает изменения во временный файл, проверяет его содержимое и только потом заменяет основной файл. Сервер должен разрешать операции `MOVE` и `DELETE`. Если файл уже повреждён, восстановите его из истории версий или резервной копии.
 
-**Если нужно передать несколько подключений один раз**, откройте **⋮ → Импорт и экспорт** и создайте зашифрованный набор. Его можно сохранить в [папке](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/TRANSFER.md), на [WebDAV](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/WEBDAV.md) или [SFTP](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/SFTP.md).
+**Если нужно передать несколько подключений один раз**, откройте **⋮ → Импорт и экспорт** и создайте зашифрованный набор. Его можно сохранить в [папке](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/TRANSFER.md), на [WebDAV](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/WEBDAV.md) или [SFTP](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/SFTP.md).
 
 Пароли RDP и шлюза остаются на каждом компьютере в системном хранилище Secret Service. В файл синхронизации и экспортируемые наборы они не попадают.
 
@@ -141,7 +141,7 @@ chmod +x rdp-manager_1.0.0-rc.13_x86_64.AppImage &&
 
 Клиент написан на Rust. Для интерфейса используем GTK4 и libadwaita, для подключения — FreeRDP.
 
-Для сборки именно RC13 [скачайте исходники по тегу v1.0.0-rc.13](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.13). Понадобятся Rust и Cargo, pkg-config и пакеты для разработки GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL и zlib.
+Для сборки именно RC15 [скачайте исходники по тегу v1.0.0-rc.15](https://github.com/evg-no-sudo/rdp-manager/tree/v1.0.0-rc.15). Понадобятся Rust и Cargo, pkg-config и пакеты для разработки GTK4 ≥ 4.14, libadwaita ≥ 1.5, FreeRDP ≥ 3.25, SQLite, libsecret, OpenSSL и zlib.
 
 Также понадобится Wayland Client ≥ 1.20 (`libwayland-dev`).
 
@@ -171,4 +171,4 @@ RDP_MANAGER_PRIVATE_GTK=1 sh scripts/build-deb.sh
 
 </details>
 
-[Тестирование](docs/TESTING.md) · [Диагностика H.264](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/H264.md) · [Подпись и публикация](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.13/docs/RELEASE.md) · [Лицензия Apache-2.0](LICENSE)
+[Тестирование](docs/TESTING.md) · [Диагностика H.264](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/H264.md) · [Подпись и публикация](https://github.com/evg-no-sudo/rdp-manager/blob/v1.0.0-rc.15/docs/RELEASE.md) · [Лицензия Apache-2.0](LICENSE)

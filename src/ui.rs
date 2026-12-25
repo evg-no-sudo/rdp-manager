@@ -46,6 +46,8 @@ impl Default for Defaults {
 struct ViewPreferences {
     defaults: Defaults,
     window_size: Option<(i32, i32)>,
+    maximized: bool,
+    x11_position: Option<(i32, i32)>,
     expanded_folders: HashSet<String>,
     fullscreen_folder: Option<String>,
 }
@@ -65,6 +67,8 @@ pub struct State {
     pub(crate) expanded_folders: RefCell<HashSet<String>>,
     pub(crate) fullscreen_folder: RefCell<Option<String>>,
     window_size: Cell<Option<(i32, i32)>>,
+    maximized: Cell<bool>,
+    x11_position: Cell<Option<(i32, i32)>>,
     operations: RefCell<HashSet<String>>,
     session_stops: RefCell<Vec<SessionStop>>,
     session_pages: RefCell<std::collections::HashMap<String, gtk::glib::WeakRef<adw::TabPage>>>,
@@ -105,6 +109,8 @@ impl State {
             lists: RefCell::new(Vec::new()),
             expanded_folders: RefCell::new(preferences.expanded_folders),
             fullscreen_folder: RefCell::new(preferences.fullscreen_folder),
+            maximized: Cell::new(preferences.maximized),
+            x11_position: Cell::new(preferences.x11_position),
             window_size: Cell::new(
                 preferences
                     .window_size
@@ -133,6 +139,8 @@ impl State {
                         close_on_disconnect: self.close_on_disconnect.get(),
                     },
                     window_size: self.window_size.get(),
+                    maximized: self.maximized.get(),
+                    x11_position: self.x11_position.get(),
                     expanded_folders: self.expanded_folders.borrow().clone(),
                     fullscreen_folder: self.fullscreen_folder.borrow().clone(),
                 },
@@ -537,9 +545,72 @@ pub fn create_window(
     create_session_window(app, state, None)
 }
 
+fn title_visible((x, y): (i32, i32), monitor: gtk::gdk::Rectangle) -> bool {
+    // Leave enough of the header visible to drag the window back.
+    x >= monitor.x().saturating_sub(32)
+        && y >= monitor.y().saturating_sub(16)
+        && x <= monitor
+            .x()
+            .saturating_add(monitor.width())
+            .saturating_sub(128)
+        && y <= monitor
+            .y()
+            .saturating_add(monitor.height())
+            .saturating_sub(64)
+}
+
+fn x11_position(
+    window: &adw::ApplicationWindow,
+    restore: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let surface = window.surface()?;
+    let display = surface.display();
+    if display.type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let scale = surface.scale_factor().max(1);
+    let (mut x, mut y) = (0, 0);
+    if let Some(pos) = restore {
+        if !display
+            .monitors()
+            .iter::<gtk::gdk::Monitor>()
+            .flatten()
+            .any(|m| title_visible(pos, m.geometry()))
+        {
+            return None;
+        }
+        x = pos.0.checked_mul(scale)?;
+        y = pos.1.checked_mul(scale)?;
+    }
+    extern "C" {
+        fn rdpm_x11_position(
+            display: *mut gtk::gdk::ffi::GdkDisplay,
+            surface: *mut gtk::gdk::ffi::GdkSurface,
+            restore: bool,
+            x: *mut i32,
+            y: *mut i32,
+        ) -> bool;
+    }
+    // Both objects are live X11 objects on the GTK thread. No pointers escape.
+    unsafe {
+        rdpm_x11_position(
+            display.as_ptr(),
+            surface.as_ptr(),
+            restore.is_some(),
+            &mut x,
+            &mut y,
+        )
+    }
+    .then_some((x / scale, y / scale))
+}
+
 fn remember_window_size(window: &adw::ApplicationWindow, state: &State) {
-    if window.is_mapped() && !window.is_fullscreen() && !window.is_maximized() {
-        let (width, height) = (window.width(), window.height());
+    if !window.is_mapped() || window.is_fullscreen() {
+        return;
+    }
+    state.maximized.set(window.is_maximized());
+    if !window.is_maximized() {
+        let (width, height) = window.default_size();
         if width >= 320 && height >= 240 {
             state.window_size.set(Some((width, height)));
         }
@@ -870,6 +941,14 @@ fn create_session_window(
     let weak_tabs = tabs.downgrade();
     let close_state = state.clone();
     if main_window {
+        if let Some(pos) = state.x11_position.get() {
+            window.connect_map(move |window| {
+                x11_position(window, Some(pos));
+            });
+        }
+        if state.maximized.get() {
+            window.maximize();
+        }
         let size_state = state.clone();
         window.add_tick_callback(move |window, _| {
             remember_window_size(window, &size_state);
@@ -879,6 +958,11 @@ fn create_session_window(
     window.connect_close_request(move |window| {
         if main_window {
             remember_window_size(window, &close_state);
+            if window.is_mapped() && !window.is_fullscreen() && !window.is_maximized() {
+                if let Some(pos) = x11_position(window, None) {
+                    close_state.x11_position.set(Some(pos));
+                }
+            }
             close_state.save_view_preferences();
         }
         if let Some(tabs) = weak_tabs.upgrade() {
@@ -1179,12 +1263,23 @@ fn create_session_window(
 mod preference_tests {
     use super::*;
     #[test]
+    fn skip_positions_on_disconnected_displays() {
+        let monitor = gtk::gdk::Rectangle::new(0, 0, 1920, 1080);
+        assert!(title_visible((400, 100), monitor));
+        assert!(!title_visible((2200, 100), monitor));
+        assert!(!title_visible((100, 1078), monitor));
+        assert!(!title_visible((i32::MIN, i32::MAX), monitor));
+    }
+    #[test]
     fn old_view_preferences_keep_defaults_and_switches_roundtrip() {
         let mut prefs: ViewPreferences =
             serde_json::from_str(r#"{"window_size":[1100,720],"expanded_folders":["QA"]}"#)
                 .unwrap();
         assert!(prefs.defaults.updates && prefs.defaults.capture && prefs.defaults.reconnect);
         assert!(!prefs.defaults.close_on_disconnect);
+        assert!(!prefs.maximized && prefs.x11_position.is_none());
+        prefs.maximized = true;
+        prefs.x11_position = Some((360, 120));
         prefs.defaults.close_on_disconnect = true;
         prefs.defaults.updates = false;
         prefs.defaults.capture = false;
@@ -1196,6 +1291,8 @@ mod preference_tests {
                 && !restored.defaults.capture
                 && !restored.defaults.reconnect
         );
+        assert!(restored.maximized);
+        assert_eq!(restored.x11_position, Some((360, 120)));
         assert!(restored.defaults.close_on_disconnect);
         assert!(restored.expanded_folders.contains("QA"));
         assert_eq!(restored.window_size, Some((1100, 720)));
