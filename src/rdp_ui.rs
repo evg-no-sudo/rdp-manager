@@ -561,7 +561,7 @@ async fn connect_saved(
         let (w, h, scale) = options
             .display
             .dimensions(options.resolution, tabs, local_scale)
-            .unwrap_or((1280, 720, options.display.remote_scale(local_scale)));
+            .unwrap_or((1280, 720, options.display.initial_scale(local_scale)));
         let (width, height) = (u32::from(w), u32::from(h));
         let config = Config {
             host: profile.host.clone(),
@@ -1145,7 +1145,12 @@ fn open(
         };
         let (id, settings) = current.get();
         let local_scale = desktop_scale(&view);
-        let dimensions = settings.dimensions(id, &view, local_scale);
+        let effective = settings.for_peer(
+            frame_control
+                .unix_peer
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
+        let dimensions = effective.dimensions(id, &view, local_scale);
         if dimensions != measured.get() {
             measured.set(dimensions);
             changed_at.set(std::time::Instant::now());

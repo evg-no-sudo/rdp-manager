@@ -333,6 +333,11 @@ impl Store {
             )?;
             tx.commit()?;
         }
+        // Additive extension: RC13 reads and writes named columns and can
+        // still open these databases. Avoid a one-way schema upgrade.
+        if !connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_options') WHERE name='scaling')", [], |row| row.get::<_,bool>(0))? {
+            connection.execute_batch("ALTER TABLE session_options ADD COLUMN scaling INTEGER NOT NULL DEFAULT 0;")?;
+        }
         connection.execute_batch("CREATE TABLE IF NOT EXISTS sync_baselines (source TEXT PRIMARY KEY, document TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pending_secret_cleanup(uid TEXT PRIMARY KEY NOT NULL);
         CREATE TRIGGER IF NOT EXISTS cancel_secret_cleanup AFTER INSERT ON profiles
@@ -348,7 +353,7 @@ impl Store {
                 "SELECT keyboard_layout, quality, resolution, shared_folder,
                 smartcards, printers, gateway_host, gateway_port, gateway_username,
                 audio_playback, microphone, legacy_rdp,
-                desktop_scale, display_mode, custom_width, custom_height
+                desktop_scale, display_mode, custom_width, custom_height, scaling
              FROM session_options WHERE profile_uid=?1",
                 [uid],
                 |row| {
@@ -367,6 +372,11 @@ impl Store {
                         legacy_rdp: row.get(11)?,
                         display: crate::display::DisplayOptions {
                             scale: row.get(12)?,
+                            scaling: match row.get::<_, u8>(16)? {
+                                1 => crate::display::Scaling::Server,
+                                2 => crate::display::Scaling::Client,
+                                _ => crate::display::Scaling::Auto,
+                            },
                             mode: row.get(13)?,
                             custom: row.get::<_, Option<u16>>(14)?.zip(row.get(15)?),
                         },
@@ -459,8 +469,8 @@ impl Store {
             "INSERT INTO session_options(profile_uid, keyboard_layout, quality, resolution, shared_folder,
                 smartcards, printers, gateway_host, gateway_port, gateway_username,
                 audio_playback, microphone, legacy_rdp,
-                desktop_scale, display_mode, custom_width, custom_height)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                desktop_scale, display_mode, custom_width, custom_height, scaling)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(profile_uid) DO UPDATE SET
                 keyboard_layout=excluded.keyboard_layout,
                 quality=excluded.quality,
@@ -477,8 +487,8 @@ impl Store {
                 desktop_scale=excluded.desktop_scale,
                 display_mode=excluded.display_mode,
                 custom_width=excluded.custom_width,
-                custom_height=excluded.custom_height",
-            params![profile.uid,options.keyboard_layout,options.quality,options.resolution,options.shared_folder,options.smartcards,options.printers,options.gateway_host,options.gateway_port,options.gateway_username,options.audio_playback,options.microphone,options.legacy_rdp,options.display.scale,options.display.mode,options.display.custom.map(|v|v.0),options.display.custom.map(|v|v.1)],
+                custom_height=excluded.custom_height, scaling=excluded.scaling",
+            params![profile.uid,options.keyboard_layout,options.quality,options.resolution,options.shared_folder,options.smartcards,options.printers,options.gateway_host,options.gateway_port,options.gateway_username,options.audio_playback,options.microphone,options.legacy_rdp,options.display.scale,options.display.mode,options.display.custom.map(|v|v.0),options.display.custom.map(|v|v.1),options.display.scaling as u8],
         )?;
         if let Some(folder) = folder {
             self.set_profile_folder(&profile.uid, folder)?;
@@ -912,7 +922,10 @@ mod tests {
             keyboard_layout: 0x419,
             quality: 1,
             resolution: 0,
-            display: Default::default(),
+            display: crate::display::DisplayOptions {
+                scaling: crate::display::Scaling::Client,
+                ..Default::default()
+            },
             shared_folder: "/tmp/rdp-share".into(),
             smartcards: true,
             printers: true,
@@ -935,6 +948,7 @@ mod tests {
             quality: 3,
             resolution: 3,
             display: crate::display::DisplayOptions {
+                scaling: crate::display::Scaling::Auto,
                 scale: 150,
                 mode: 1,
                 custom: None,

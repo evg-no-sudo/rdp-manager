@@ -187,6 +187,7 @@ fn main() -> gtk::glib::ExitCode {
         }
     });
     let status = app.run();
+    rdp::shutdown();
     gpu::shutdown();
     if restart_requested.get() {
         use std::os::unix::process::CommandExt;

@@ -860,6 +860,7 @@ mod tests {
         let mut opts = a.session_options(&p.uid).unwrap();
         opts.resolution = crate::display::CUSTOM;
         opts.display = crate::display::DisplayOptions {
+            scaling: crate::display::Scaling::Auto,
             scale: 150,
             mode: 2,
             custom: Some((2400, 1600)),

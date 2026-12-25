@@ -84,6 +84,7 @@ extern "C" {
         count: u32,
     ) -> c_int;
     fn rdp_manager_clipboard_receive_files(native: *mut Native, callback: ClipboardCallback);
+    fn rdp_manager_unix_peer(native: *mut Native) -> c_int;
     fn rdp_manager_connect(native: *mut Native) -> c_int;
     fn rdp_manager_poll(native: *mut Native) -> c_int;
     fn rdp_manager_graphics_stats(native: *mut Native, output: *mut c_char, capacity: usize);
@@ -119,11 +120,15 @@ pub fn diagnostics() -> String {
 }
 
 pub fn desktop_size(width: i32, height: i32, scale: u16) -> Option<(u16, u16)> {
-    if width < 1 || height < 1 || !(100..=500).contains(&scale) {
+    scaled_size(width, height, scale, 100)
+}
+
+pub fn scaled_size(width: i32, height: i32, local: u16, zoom: u16) -> Option<(u16, u16)> {
+    if width < 1 || height < 1 || !(100..=500).contains(&local) || !(100..=500).contains(&zoom) {
         return None;
     }
-    let w = f64::from(width) * f64::from(scale) / 100.0;
-    let h = f64::from(height) * f64::from(scale) / 100.0;
+    let w = f64::from(width) * f64::from(local) / f64::from(zoom);
+    let h = f64::from(height) * f64::from(local) / f64::from(zoom);
     let factor = 1.0f64
         .min(8192.0 / w)
         .min(8192.0 / h)
@@ -230,6 +235,7 @@ impl Input {
 pub const MAX_CLIPBOARD_TEXT: usize = 1024 * 1024;
 
 pub struct Control {
+    pub unix_peer: AtomicBool,
     stopped: AtomicBool,
     overflow: AtomicBool,
     native: Mutex<Option<usize>>,
@@ -657,6 +663,29 @@ fn start(config: Config) -> Result<(Arc<Control>, Receiver<Event>), String> {
     start_session(config, true)
 }
 
+// GTK can return from run() while FreeRDP is still tearing down channels.
+// Stop every owner first, then join outside the lock before C library teardown.
+type SessionWorker = (std::sync::Weak<Control>, std::thread::JoinHandle<()>);
+static WORKERS: Mutex<Vec<SessionWorker>> = Mutex::new(Vec::new());
+
+pub fn shutdown() {
+    let workers = std::mem::take(&mut *WORKERS.lock().unwrap());
+    stop_and_join(workers);
+}
+
+fn stop_and_join(workers: Vec<SessionWorker>) {
+    for (control, _) in &workers {
+        if let Some(control) = control.upgrade() {
+            control.stop();
+        }
+    }
+    for (_, worker) in workers {
+        if worker.join().is_err() {
+            eprintln!("[rdp] session worker panicked");
+        }
+    }
+}
+
 pub fn start_session(
     config: Config,
     reconnect: bool,
@@ -667,6 +696,7 @@ pub fn start_session(
         stopped: AtomicBool::new(false),
         overflow: AtomicBool::new(false),
         native: Mutex::new(None),
+        unix_peer: AtomicBool::new(false),
         tx,
         motion: Mutex::new(None),
         frame: Mutex::new(None),
@@ -674,7 +704,7 @@ pub fn start_session(
         clipboard: Mutex::new(None),
     });
     let worker = control.clone();
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("rdp-session".into())
         .spawn(move || {
             #[cfg(target_env = "gnu")]
@@ -816,6 +846,9 @@ pub fn start_session(
             )
             .to_string()
         })?;
+    let mut workers = WORKERS.lock().unwrap();
+    workers.retain(|(_, handle)| !handle.is_finished());
+    workers.push((Arc::downgrade(&control), handle));
     Ok((control, rx))
 }
 
@@ -979,6 +1012,10 @@ fn run(
     } != 0;
     *was_connected = connected.then(std::time::Instant::now);
     if connected {
+        control.unix_peer.store(
+            unsafe { rdp_manager_unix_peer(native) != 0 },
+            Ordering::Release,
+        );
         let _ = callbacks.events.send(Event::Connected);
         let trace = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
         let mut last_trace = std::time::Instant::now() - Duration::from_secs(3);
@@ -1155,6 +1192,7 @@ pub(crate) mod tests {
             stopped: AtomicBool::new(false),
             overflow: AtomicBool::new(false),
             native: Mutex::new(None),
+            unix_peer: AtomicBool::new(false),
             tx,
             motion: Mutex::new(None),
             frame: Mutex::new(None),
@@ -1918,6 +1956,7 @@ impl Control {
             stopped: AtomicBool::new(false),
             overflow: AtomicBool::new(false),
             native: Mutex::new(None),
+            unix_peer: AtomicBool::new(false),
             tx,
             motion: Mutex::new(None),
             frame: Mutex::new(None),
@@ -1931,6 +1970,34 @@ impl Control {
             _ => None,
         }
     }
+}
+
+#[test]
+fn shutdown_cancels_all_sessions_before_joining() {
+    let a = Control::test_control();
+    let b = Control::test_control();
+    let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let workers = [&a, &b]
+        .into_iter()
+        .map(|c| {
+            let (a, b) = (a.clone(), b.clone());
+            let done = completed.clone();
+            (
+                Arc::downgrade(c),
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        if a.is_stopped() && b.is_stopped() {
+                            done.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }),
+            )
+        })
+        .collect();
+    stop_and_join(workers);
+    assert_eq!(completed.load(Ordering::Relaxed), 2);
 }
 
 #[test]

@@ -19,6 +19,7 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
 int rdp_manager_clipboard_set_text(RdpBridge*, const char*);
 void rdp_manager_clipboard_receive_files(RdpBridge*, RdpClipboard);
 int rdp_manager_clipboard_set_files(RdpBridge*, const RdpClipboardFile*, uint32_t);
+int rdp_manager_unix_peer(RdpBridge*);
 int rdp_manager_connect(RdpBridge*);
 int rdp_manager_poll(RdpBridge*);
 int rdp_manager_clipboard_complete(const RdpBridge*);

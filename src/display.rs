@@ -25,8 +25,24 @@ const SCALES: [u16; 6] = [0, 100, 125, 150, 175, 200];
 #[serde(deny_unknown_fields)]
 pub struct DisplayOptions {
     pub scale: u16,
+    #[serde(default, skip_serializing_if = "Scaling::is_auto")]
+    pub scaling: Scaling,
     pub custom: Option<(u16, u16)>,
     pub mode: u8,
+}
+#[derive(Default, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum Scaling {
+    #[default]
+    Auto,
+    Server,
+    Client,
+}
+impl Scaling {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
 }
 pub const NATIVE: u8 = 1;
 pub const STRETCH: u8 = 2;
@@ -46,11 +62,18 @@ fn label(id: u32) -> String {
     }
 }
 impl DisplayOptions {
+    pub fn for_peer(mut self, unix: bool) -> Self {
+        if self.scaling == Scaling::Auto && unix {
+            self.scaling = Scaling::Client;
+        }
+        self
+    }
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
     pub fn validate(self, id: u32) -> Result<(), &'static str> {
         if !SCALES.contains(&self.scale)
+            || (id != WINDOW && self.scaling != Scaling::Auto)
             || self.mode > STRETCH
             || (id == WINDOW && self.mode != 0)
             || (id == CUSTOM) != self.custom.is_some()
@@ -78,6 +101,11 @@ impl DisplayOptions {
         if self.scale > 0 {
             value.push_str(&format!(" · {}%", self.scale));
         }
+        match self.scaling {
+            Scaling::Client => value.push_str(tr!(" · на клиенте", " · client")),
+            Scaling::Server => value.push_str(tr!(" · на сервере", " · server")),
+            Scaling::Auto => (),
+        }
         match self.mode {
             NATIVE => value.push_str(" · 1:1"),
             STRETCH => value.push_str(tr!(" · растянуть", " · stretch")),
@@ -85,7 +113,14 @@ impl DisplayOptions {
         }
         value
     }
-    pub fn remote_scale(self, local_scale: u16) -> u16 {
+    pub fn initial_scale(self, local_scale: u16) -> u16 {
+        if self.scaling == Scaling::Client {
+            100
+        } else {
+            self.remote_scale(local_scale)
+        }
+    }
+    fn remote_scale(self, local_scale: u16) -> u16 {
         if self.scale == 0 {
             local_scale
         } else {
@@ -99,6 +134,15 @@ impl DisplayOptions {
         monitor: Option<(i32, i32)>,
         local_scale: u16,
     ) -> Option<(u16, u16, u16)> {
+        if id == WINDOW && self.scaling == Scaling::Client {
+            let (w, h) = rdp::scaled_size(
+                window.0,
+                window.1,
+                local_scale,
+                self.remote_scale(local_scale),
+            )?;
+            return Some((w, h, 100));
+        }
         let (w, h) = match id {
             WINDOW => rdp::desktop_size(window.0, window.1, local_scale),
             MONITOR => {
@@ -138,6 +182,7 @@ pub struct Controls {
     height: adw::EntryRow,
     scale: adw::ComboRow,
     mode: adw::ComboRow,
+    scaling: adw::ComboRow,
 }
 fn ids() -> impl Iterator<Item = u32> {
     [WINDOW, MONITOR]
@@ -165,7 +210,7 @@ impl Controls {
         let width = field(tr!("Ширина, пикс.", "Width (px)"), w);
         let height = field(tr!("Высота, пикс.", "Height (px)"), h);
         let scale = adw::ComboRow::builder()
-            .title(tr!("Масштаб ОС", "Remote scale"))
+            .title(tr!("Масштаб", "Scale"))
             .model(&gtk::StringList::new(&[
                 tr!("Авто", "Auto"),
                 "100%",
@@ -176,9 +221,15 @@ impl Controls {
             ]))
             .selected(SCALES.iter().position(|&s| s == opts.scale).unwrap_or(0) as u32)
             .tooltip_text(tr!(
-                "Масштаб интерфейса удалённой ОС. В режиме «Авто» используется масштаб монитора.",
-                "Remote desktop interface scale. Auto follows the local display scale."
+                "В режиме «Авто» используется масштаб местного монитора.",
+                "Auto follows the local display scale."
             ))
+            .build();
+        let scaling = adw::ComboRow::builder()
+            .title(tr!("Масштабирование", "Scaling"))
+            .model(&gtk::StringList::new(&[tr!("Авто","Auto"),tr!("На сервере","Server"),tr!("На клиенте","Client")]))
+            .selected(opts.scaling as u32)
+            .tooltip_text(tr!("Если на Linux всё мелкое, выберите «На клиенте». В режиме «Авто» клиент увеличивает изображение только для серверов, которые указали Unix.","If controls look too small on Linux, choose Client. Auto scales locally only when the server reports Unix."))
             .build();
         let mode = adw::ComboRow::builder()
             .title(tr!("Отображение", "View mode"))
@@ -205,12 +256,14 @@ impl Controls {
         hint(&mode);
         mode.connect_selected_notify(hint);
         let update = {
+            let scaling = scaling.clone();
             let (width, height, mode) = (width.clone(), height.clone(), mode.clone());
             move |row: &adw::ComboRow| {
                 let selected = ids().nth(row.selected() as usize).unwrap_or(WINDOW);
                 width.set_visible(selected == CUSTOM);
                 height.set_visible(selected == CUSTOM);
                 mode.set_visible(selected != WINDOW);
+                scaling.set_visible(selected == WINDOW);
                 let text = match selected {
                     WINDOW => tr!(
                         "Автоматически — по размеру окна",
@@ -242,16 +295,18 @@ impl Controls {
             width,
             height,
             scale,
+            scaling,
             mode,
         }
     }
-    pub fn rows(&self) -> [&gtk::Widget; 5] {
+    pub fn rows(&self) -> [&gtk::Widget; 6] {
         [
             self.resolution.upcast_ref(),
             self.width.upcast_ref(),
             self.height.upcast_ref(),
             self.scale.upcast_ref(),
             self.mode.upcast_ref(),
+            self.scaling.upcast_ref(),
         ]
     }
     pub fn read(&self) -> Result<(u32, DisplayOptions), &'static str> {
@@ -261,6 +316,15 @@ impl Controls {
             .ok_or(error)?;
         let parse = |r: &adw::EntryRow| r.text().trim().parse::<u16>().map_err(|_| error);
         let opts = DisplayOptions {
+            scaling: if id != WINDOW {
+                Scaling::Auto
+            } else {
+                match self.scaling.selected() {
+                    1 => Scaling::Server,
+                    2 => Scaling::Client,
+                    _ => Scaling::Auto,
+                }
+            },
             scale: *SCALES.get(self.scale.selected() as usize).ok_or(error)?,
             custom: if id == CUSTOM {
                 Some((parse(&self.width)?, parse(&self.height)?))
@@ -461,8 +525,61 @@ mod tests {
         }
     }
     #[test]
+    fn client_zoom_uses_display_pixels_once() {
+        let auto = DisplayOptions::default();
+        for local in [100, 125, 150, 175, 200] {
+            let client = auto.for_peer(true);
+            assert_eq!(
+                client.target(WINDOW, (1280, 672), None, local),
+                Some((1280, 672, 100))
+            );
+            assert_eq!(client.initial_scale(local), 100);
+            let server = DisplayOptions {
+                scaling: Scaling::Server,
+                ..auto
+            };
+            assert_eq!(
+                server
+                    .for_peer(true)
+                    .target(WINDOW, (1280, 672), None, local),
+                auto.for_peer(false)
+                    .target(WINDOW, (1280, 672), None, local)
+            );
+        }
+        let manual = DisplayOptions {
+            scaling: Scaling::Client,
+            scale: 150,
+            ..auto
+        };
+        assert_eq!(
+            manual
+                .for_peer(false)
+                .target(WINDOW, (1920, 1080), None, 100),
+            Some((1280, 720, 100))
+        );
+        assert_eq!(manual.target(WINDOW, (0, 600), None, 150), None);
+        assert!(manual.validate(1).is_err());
+        assert_eq!(
+            auto.for_peer(true).target(3, (800, 600), None, 150),
+            Some((1920, 1080, 150))
+        );
+        let legacy = r#"{"scale":0,"custom":null,"mode":0}"#;
+        assert_eq!(
+            serde_json::from_str::<DisplayOptions>(legacy).unwrap(),
+            auto
+        );
+        assert_eq!(serde_json::to_string(&auto).unwrap(), legacy);
+        assert_eq!(
+            serde_json::from_str::<DisplayOptions>(&serde_json::to_string(&manual).unwrap())
+                .unwrap(),
+            manual
+        );
+    }
+
+    #[test]
     fn custom_dimensions_and_invalid_selections() {
         let mut d = DisplayOptions {
+            scaling: Scaling::Auto,
             custom: Some((3000, 2000)),
             mode: NATIVE,
             scale: 175,
@@ -491,12 +608,16 @@ mod tests {
     fn gtk_display_controls_and_scrolling() {
         adw::init().unwrap();
         let controls = Controls::new(WINDOW, DisplayOptions::default());
+        assert!(controls.scaling.is_visible());
+        controls.scaling.set_selected(2);
+        assert_eq!(controls.read().unwrap().1.scaling, Scaling::Client);
         assert!(!controls.mode.is_visible());
         assert!(!controls.width.is_visible());
         for (i, id) in ids().enumerate() {
             controls.resolution.set_selected(i as u32);
             assert_eq!(controls.width.is_visible(), id == CUSTOM);
             assert_eq!(controls.mode.is_visible(), id != WINDOW);
+            assert_eq!(controls.scaling.is_visible(), id == WINDOW);
             assert_eq!(controls.read().unwrap().0, id);
         }
         controls.width.set_text("broken");
@@ -510,6 +631,7 @@ mod tests {
             (
                 CUSTOM,
                 DisplayOptions {
+                    scaling: Scaling::Auto,
                     custom: Some((3200, 1800)),
                     mode: NATIVE,
                     scale: 175
@@ -583,7 +705,7 @@ mod tests {
         let mut rows = vec![];
         let root = dialog.child().unwrap();
         combos(&root, &mut rows);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         rows[0].set_selected(ids().position(|v| v == CUSTOM).unwrap() as u32);
         rows[1].set_selected(3);
         rows[2].set_selected(2);
@@ -599,6 +721,7 @@ mod tests {
             (
                 CUSTOM,
                 DisplayOptions {
+                    scaling: Scaling::Auto,
                     scale: 150,
                     mode: STRETCH,
                     custom: Some((1920, 1080))

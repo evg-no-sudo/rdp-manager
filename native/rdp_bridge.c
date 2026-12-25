@@ -1213,6 +1213,21 @@ int rdp_manager_connect(RdpBridge* bridge) {
     atomic_store(&bridge->connected, result);
     return result;
 }
+/* FreeRDP stores the received General Capability Set without its header.
+ * OsMajorType in the merged settings describes the local client instead. */
+int rdp_manager_unix_peer(RdpBridge* bridge) {
+    const rdpSettings* s = bridge->instance->context->settings;
+    const UINT32 general = 1;
+    if (freerdp_settings_get_uint32(s, FreeRDP_ReceivedCapabilitiesSize) <= general) return 0;
+    const UINT32* sizes = freerdp_settings_get_pointer(s, FreeRDP_ReceivedCapabilityDataSizes);
+    BYTE* const* caps = freerdp_settings_get_pointer(s, FreeRDP_ReceivedCapabilityData);
+    if (!sizes || !caps || sizes[general] < 4 || !caps[general]) return 0;
+    const BYTE* p = caps[general];
+    const unsigned major = p[0] | ((unsigned)p[1] << 8);
+    if (getenv("RDP_MANAGER_TRACE_GRAPHICS")) fprintf(stderr, "[rdp-display] peer_os=%u\n", major);
+    return major == OSMAJORTYPE_UNIX;
+}
+
 int rdp_manager_poll(RdpBridge* bridge) {
     rdpContext* ctx = bridge->instance->context;
     if (atomic_load(&bridge->cancelled) || freerdp_shall_disconnect_context(ctx)) return 0;

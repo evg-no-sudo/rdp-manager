@@ -78,6 +78,10 @@ By default, the remote resolution follows the window size and the remote interfa
 
 You can set remote interface scaling separately from 100% to 200%. Changing resolution or scaling without reconnecting requires server support. If the server misses a resize request, the client retries once.
 
+**In the RC14 test build**, if text on a Linux desktop looks too small, choose **Fit window** and set **Scaling → Client**. Leave **Scale → Auto** to follow your monitor or choose a percentage. The client requests fewer pixels and enlarges the image, so text may look slightly softer. Live resizing requires server support.
+
+With **Scaling → Auto**, the client scales locally when the server reports Unix. Some Linux servers report Windows or omit the OS type. Select **Client** manually in those cases. For Windows, you can leave **Auto** selected.
+
 When you connect or return to a tab, the remote session picks up the Num Lock state of your local keyboard. If you toggle Num Lock in another app, the change takes effect when you return.
 
 ![Windows 11 in fullscreen](docs/screenshots/windows-session.png)
