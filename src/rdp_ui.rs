@@ -513,6 +513,7 @@ async fn connect_saved(
     tabs: &adw::TabView,
     state: Rc<State>,
     uid: &str,
+    key: &str,
     secret: Zeroizing<String>,
 ) {
     let result = async {
@@ -525,6 +526,17 @@ async fn connect_saved(
                 "Подключение удалено",
                 "The connection profile was deleted"
             ))?;
+        let check_key = || -> crate::store::Result<()> {
+            if state.store.secret_id(uid)? != key {
+                return Err(tr!(
+                    "Профиль изменён. Подключитесь заново.",
+                    "The profile changed. Please reconnect."
+                )
+                .into());
+            }
+            Ok(())
+        };
+        check_key()?;
         let options = state.store.session_options(uid)?;
         let gateway_password = if options.gateway_username.is_empty() {
             Zeroizing::new(String::new())
@@ -534,11 +546,12 @@ async fn connect_saved(
                 options.gateway_port,
                 &options.gateway_username,
             );
-            secrets::lookup_gateway(uid, &gateway).await?.ok_or(tr!(
+            secrets::lookup_gateway(key, &gateway).await?.ok_or(tr!(
                 "Укажите пароль шлюза в настройках профиля.",
                 "Enter the gateway password in the connection profile."
             ))?
         };
+        check_key()?;
         let shared_folder = if options.shared_folder.is_empty() {
             String::new()
         } else {
@@ -617,13 +630,16 @@ pub fn connect(
     let weak_parent = parent.downgrade();
     let weak_tabs = tabs.downgrade();
     glib::MainContext::default().spawn_local(async move {
-        let result = secrets::lookup_rdp(&profile.uid).await;
+        let Ok(key) = state.store.secret_id(&profile.uid) else {
+            return;
+        };
+        let result = secrets::lookup_rdp(&key).await;
         drop(operation);
         let (Some(parent), Some(tabs)) = (weak_parent.upgrade(), weak_tabs.upgrade()) else {
             return;
         };
         if let Ok(Some(secret)) = result {
-            connect_saved(&parent, &tabs, state, &profile.uid, secret).await;
+            connect_saved(&parent, &tabs, state, &profile.uid, &key, secret).await;
             return;
         }
         let account = if profile.username.is_empty() {
@@ -675,6 +691,7 @@ pub fn connect(
             let remember = remember.is_active();
             let state = state.clone();
             let uid = profile.uid.clone();
+            let key = key.clone();
             let weak_parent = weak_parent.clone();
             let weak_tabs = weak_tabs.clone();
             glib::MainContext::default().spawn_local(async move {
@@ -697,11 +714,14 @@ pub fn connect(
                 if trace {
                     eprintln!("[rdp-connect] starting session; save_password={remember}");
                 }
-                connect_saved(&parent, &tabs, state.clone(), &uid, secret).await;
+                connect_saved(&parent, &tabs, state.clone(), &uid, &key, secret).await;
                 drop(parent);
                 drop(tabs);
+                if state.store.secret_id(&uid).ok().as_ref() != Some(&key) {
+                    return;
+                }
                 if let Some(secret) = save_password {
-                    if let Err(error) = secrets::store(&uid, &secret).await {
+                    if let Err(error) = secrets::store(&key, &secret).await {
                         if let Some(parent) = weak_parent.upgrade() {
                             let alert = adw::AlertDialog::builder()
                                 .heading(tr!("Пароль не сохранён", "Password was not saved"))
@@ -908,6 +928,22 @@ fn open(
         .sync_create()
         .build();
     let page = tabs.append(&root);
+    // Older libadwaita can leave an orphaned AdwBin holding the entire
+    // session. Wait until TabPage finalization and unparenting have finished.
+    // Moving a page between windows keeps the same TabPage alive.
+    let content = root.downgrade();
+    page.add_weak_ref_notify_local(move || {
+        glib::idle_add_local_once(move || {
+            let Some(content) = content.upgrade() else {
+                return;
+            };
+            if let Some(bin) = content.parent().and_downcast::<adw::Bin>() {
+                if bin.parent().is_none() && bin.child().as_ref() == Some(content.upcast_ref()) {
+                    bin.set_child(None::<&gtk::Widget>);
+                }
+            }
+        });
+    });
     page.set_title(&profile.name);
     indicate_connection(
         &page,
@@ -936,7 +972,13 @@ fn open(
         config.height as u16,
         config.desktop_scale,
     );
-    let capture_default = state.capture_enabled().get();
+    let capture_preference = Rc::new(Cell::new(state.capture_enabled().get()));
+    let preference = capture_preference.clone();
+    capture.connect_toggled(move |button| {
+        if button.is_sensitive() {
+            preference.set(button.is_active());
+        }
+    });
     let (control, events) = match rdp::start_session(config, state.reconnect_enabled().get()) {
         Ok(session) => session,
         Err(error) => {
@@ -1289,8 +1331,8 @@ fn open(
                     picture.set_paintable(None::<&gdk::Paintable>);
                     picture.set_sensitive(false);
                     cad.set_sensitive(false);
-                    capture.set_active(false);
                     capture.set_sensitive(false);
+                    capture.set_active(false);
                     status.set_visible(false);
                     if let Some(page) = weak_page.upgrade() {
                         tab_transfer.show(&page, None, "");
@@ -1317,7 +1359,7 @@ fn open(
                     cad.set_sensitive(true);
                     picture.grab_focus();
                     capture.set_sensitive(true);
-                    capture.set_active(capture_default);
+                    capture.set_active(capture_preference.get());
                     rdp_input::sync_locks(&picture, &control);
                     // xrdp can reset the initial toggle state during desktop login.
                     // Read the current keyboard again, never replay a stale value.
@@ -1499,8 +1541,8 @@ fn open(
                     status.set_visible(false);
                     disconnect.set_sensitive(false);
                     cad.set_sensitive(false);
-                    capture.set_active(false);
                     capture.set_sensitive(false);
+                    capture.set_active(false);
                     rendering.set(false);
                     picture.set_paintable(None::<&gdk::Paintable>);
                     picture.set_sensitive(false);
@@ -1785,7 +1827,84 @@ fn gtk_disconnect_tabs() {
             (0, Default::default()),
         );
     };
+    // Optional long run on the private test display. Measure after each
+    // disconnect, at the same point in the GTK lifecycle.
+    if let Ok(seconds) = std::env::var("RDPM_GTK_SOAK_SECONDS") {
+        let duration = Duration::from_secs(seconds.parse().unwrap());
+        let start = std::time::Instant::now();
+        let mut cycle = 0;
+        state.close_on_disconnect().set(false);
+        while start.elapsed() < duration {
+            cycle += 1;
+            connect(port);
+            for _ in 0..100 {
+                wait();
+                if let Some(alert) = window.visible_dialog().and_downcast::<adw::AlertDialog>() {
+                    assert!(alert.has_response("accept"));
+                    alert.set_close_response("accept");
+                    alert.close();
+                }
+                if state.store.history().unwrap()[0].connected {
+                    break;
+                }
+            }
+            assert!(state.store.history().unwrap()[0].connected);
+            let page = tabs.selected_page().unwrap();
+            assert_ne!(page, other);
+            for _ in 0..3 {
+                tabs.set_selected_page(&other);
+                wait();
+                tabs.set_selected_page(&page);
+                wait();
+            }
+            let weak = page.downgrade();
+            let content = page.child().downgrade();
+            let image = display::session_picture(page.child().last_child().unwrap())
+                .unwrap()
+                .downgrade();
+            close_current_tab(&page);
+            drop(page);
+            for _ in 0..30 {
+                wait();
+                if weak.upgrade().is_none() && state.store.history().unwrap()[0].ended.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(tabs.n_pages(), 1);
+            assert!(state.store.history().unwrap()[0].ended.is_some());
+            for _ in 0..if cycle % 60 == 0 { 100 } else { 10 } {
+                wait();
+            }
+            assert!(content.upgrade().is_none(), "retained session container");
+            assert!(image.upgrade().is_none(), "retained session picture");
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let metric = |k: &str| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with(k))
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .to_owned()
+            };
+            eprintln!(
+                "SOAK {} {} {} {} {} {} {}",
+                start.elapsed().as_secs(),
+                cycle,
+                metric("VmRSS:"),
+                metric("RssAnon:"),
+                metric("Threads:"),
+                std::fs::read_dir("/proc/self/fd").unwrap().count(),
+                weak.upgrade().is_some()
+            );
+        }
+        window.close();
+        return;
+    }
     for (enabled, logoff) in [(false, false), (true, false), (true, true)] {
+        state.reconnect_enabled().set(true);
+        state.capture_enabled().set(enabled);
         state.close_on_disconnect().set(enabled);
         connect(port);
         for _ in 0..80 {
@@ -1817,6 +1936,41 @@ fn gtk_disconnect_tabs() {
                 child = c.next_sibling();
             }
             None
+        }
+        if !logoff && std::env::var_os("RDP_MANAGER_TEST_DROP").is_some() {
+            let bar = find(window.upcast_ref()).unwrap().parent().unwrap();
+            let capture = bar
+                .observe_children()
+                .iter::<glib::Object>()
+                .filter_map(|child| child.ok()?.downcast::<gtk::ToggleButton>().ok())
+                .next()
+                .unwrap();
+            assert_eq!(capture.is_active(), enabled);
+            capture.set_active(!enabled);
+            let signal = fixture.join("fixture-drop");
+            std::fs::File::create_new(&signal).unwrap();
+            for _ in 0..50 {
+                wait();
+                if !capture.is_sensitive() {
+                    break;
+                }
+            }
+            assert!(!capture.is_sensitive());
+            std::fs::remove_file(signal).unwrap();
+            for _ in 0..100 {
+                wait();
+                if let Some(alert) = window.visible_dialog().and_downcast::<adw::AlertDialog>() {
+                    assert!(alert.has_response("accept"));
+                    alert.set_close_response("accept");
+                    alert.close();
+                }
+                if capture.is_sensitive() {
+                    break;
+                }
+            }
+            assert!(capture.is_sensitive());
+            assert_eq!(capture.is_active(), !enabled);
+            eprintln!("Restored capture={} after link failure", !enabled);
         }
         if !logoff && std::env::var("RDPM_TEST_DRAG").as_deref() == Ok("isolated") {
             let bar = find(window.upcast_ref())

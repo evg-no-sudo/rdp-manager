@@ -110,7 +110,7 @@
  
  	struct fuse_args args = FUSE_ARGS_INIT(0, nullptr);
  	fuse_opt_add_arg(&args, file->path);
-+	fuse_opt_add_arg(&args, "-oauto_unmount");
++	/* The client guards this mount by ID. libfuse 3.14 leaks an fd per auto_unmount. */
  	file->fuse_sess = fuse_session_new(&args, &cliprdr_file_fuse_oper,
  	                                   sizeof(cliprdr_file_fuse_oper), (void*)file);
 -	(void)SetEvent(file->fuse_start_sync);
@@ -168,7 +168,18 @@
  	return CHANNEL_RC_OK;
  }
  #endif
-@@ -2119,6 +2174,12 @@
+@@ -2075,4 +2130,9 @@
+ }
+-
++
++const char* cliprdr_file_context_mount_path(CliprdrFileContext* file)
++{
++	return file->path;
++}
++
+ void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread)
+ {
+@@ -2119,6 +2179,12 @@
  		(void)WaitForSingleObject(file->fuse_thread, INFINITE);
  		(void)CloseHandle(file->fuse_thread);
  	}
@@ -217,3 +228,16 @@
  #endif
  	return file;
  
+--- a/include/freerdp/client/client_cliprdr_file.h
++++ b/include/freerdp/client/client_cliprdr_file.h
+@@ -112,5 +112,8 @@
+-	                                                         size_t size);
+-
++	                                                         size_t size);
++
++#define RDPM_CLIPRDR_MOUNT_PATH 1
++	FREERDP_API const char* cliprdr_file_context_mount_path(CliprdrFileContext* file);
++
+ #ifdef __cplusplus
+ }
+ #endif

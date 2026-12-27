@@ -17,7 +17,8 @@ RdpBridge* rdp_manager_new(const char* host, uint16_t port, const char* user,
     const char* gateway_user, const char* gateway_domain, const char* gateway_password, uint32_t width, uint32_t height, uint32_t desktop_scale,
                           uint32_t keyboard_layout, uint32_t quality, int allow_hw, void* opaque, RdpFrame frame, RdpCertificate certificate, RdpClipboard clipboard);
 int rdp_manager_clipboard_set_text(RdpBridge*, const char*);
-void rdp_manager_clipboard_receive_files(RdpBridge*, RdpClipboard);
+typedef int (*RdpMountGuard)(void*, const char*);
+void rdp_manager_clipboard_receive_files(RdpBridge*, RdpClipboard, RdpMountGuard);
 int rdp_manager_clipboard_set_files(RdpBridge*, const RdpClipboardFile*, uint32_t);
 int rdp_manager_unix_peer(RdpBridge*);
 int rdp_manager_connect(RdpBridge*);

@@ -221,11 +221,15 @@ pub struct MountGuard(std::process::Child);
 
 impl MountGuard {
     pub fn watch(paths: &str) -> Option<Self> {
-        use std::process::{Command, Stdio};
         let mount = Path::new(paths.lines().next()?)
             .parent()?
             .parent()?
             .to_str()?;
+        Self::watch_mount(mount)
+    }
+
+    pub fn watch_mount(mount: &str) -> Option<Self> {
+        use std::process::{Command, Stdio};
         let suffix = mount.strip_prefix("/tmp/rdp-manager-cliprdr-")?;
         if suffix.len() != 6 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;

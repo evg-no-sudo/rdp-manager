@@ -257,10 +257,18 @@ impl Store {
             )?;
         }
         if version < 6 {
-            connection.execute_batch(
-                "ALTER TABLE session_options ADD COLUMN shared_folder TEXT NOT NULL DEFAULT '';
-                PRAGMA user_version=6;",
-            )?;
+            let tx = connection.transaction()?;
+            // RC15 and older could stop after ALTER but before updating user_version.
+            let column: Option<String> = tx.query_row(
+                "SELECT type FROM pragma_table_info('session_options') WHERE name='shared_folder' COLLATE NOCASE",
+                [], |row| row.get(0)).optional()?;
+            match column {
+                None => tx.execute_batch("ALTER TABLE session_options ADD COLUMN shared_folder TEXT NOT NULL DEFAULT '';")?,
+                Some(kind) if kind.eq_ignore_ascii_case("TEXT") => (),
+                Some(_) => return Err(tr!("Неверный тип поля общей папки.", "Invalid shared folder column type.").into()),
+            }
+            tx.pragma_update(None, "user_version", 6)?;
+            tx.commit()?;
         }
         if version < 7 {
             connection.execute_batch(
@@ -340,10 +348,48 @@ impl Store {
         }
         connection.execute_batch("CREATE TABLE IF NOT EXISTS sync_baselines (source TEXT PRIMARY KEY, document TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pending_secret_cleanup(uid TEXT PRIMARY KEY NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS cancel_secret_cleanup AFTER INSERT ON profiles
-        BEGIN DELETE FROM pending_secret_cleanup WHERE uid=NEW.uid; END;
+        DROP TRIGGER IF EXISTS cancel_secret_cleanup;
+        CREATE TABLE IF NOT EXISTS local_credentials(
+          profile_uid TEXT PRIMARY KEY REFERENCES profiles(uid) ON DELETE CASCADE,
+          secret_id TEXT UNIQUE NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS new_local_credentials AFTER INSERT ON profiles
+        BEGIN INSERT INTO local_credentials VALUES(NEW.uid, 'local:' || hex(randomblob(16))); END;
         CREATE TABLE IF NOT EXISTS sync_config (id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL, on_start INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '');")?;
         Ok(Self(connection))
+    }
+
+    // Existing profiles keep their original keyring entry until the destination
+    // changes. Newly inserted profiles never inherit keys from a synced UUID.
+    pub fn secret_id(&self, uid: &str) -> Result<String> {
+        Ok(self.0.query_row(
+            "SELECT COALESCE(c.secret_id,p.uid) FROM profiles p
+            LEFT JOIN local_credentials c ON c.profile_uid=p.uid WHERE p.uid=?1",
+            [uid],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn destination_changed(&self, p: &Profile, o: &SessionOptions) -> Result<bool> {
+        if p.id.is_none() {
+            return Ok(false);
+        }
+        Ok(self.0.query_row(
+            "SELECT p.host<>?2 OR p.port<>?3 OR p.username<>?4 OR p.domain<>?5
+            OR COALESCE(s.gateway_host,'')<>?6 OR COALESCE(s.gateway_port,443)<>?7
+            OR COALESCE(s.gateway_username,'')<>?8
+            FROM profiles p LEFT JOIN session_options s ON p.uid=s.profile_uid WHERE p.uid=?1",
+            params![
+                p.uid,
+                p.host,
+                p.port,
+                p.username,
+                p.domain,
+                o.gateway_host,
+                o.gateway_port,
+                o.gateway_username
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn session_options(&self, uid: &str) -> Result<SessionOptions> {
@@ -464,6 +510,24 @@ impl Store {
         options: &SessionOptions,
         folder: Option<&str>,
     ) -> Result<i64> {
+        let mut options = options.clone();
+        if self.destination_changed(profile, &options)? {
+            let previous = self.secret_id(&profile.uid)?;
+            self.0.execute(
+                "INSERT OR IGNORE INTO pending_secret_cleanup(uid) VALUES(?1)",
+                [previous],
+            )?;
+            self.0.execute(
+                "INSERT INTO local_credentials VALUES(?1,'local:' || hex(randomblob(16)))
+                ON CONFLICT(profile_uid) DO UPDATE SET secret_id=excluded.secret_id",
+                [&profile.uid],
+            )?;
+            options.shared_folder.clear();
+            options.smartcards = false;
+            options.printers = false;
+            options.microphone = false;
+            options.legacy_rdp = false;
+        }
         let id = self.save(profile)?;
         self.0.execute(
             "INSERT INTO session_options(profile_uid, keyboard_layout, quality, resolution, shared_folder,
@@ -777,7 +841,11 @@ impl Store {
                     copied += 1;
                 }
             }
-            self.save(&p)?;
+            if p.id.is_some() {
+                self.write_profile(&p, &self.session_options(&p.uid)?, None)?;
+            } else {
+                self.save(&p)?;
+            }
             if let Some(folder) = &change.incoming.folder {
                 self.set_profile_folder(&p.uid, folder)?;
             }
@@ -887,24 +955,37 @@ mod tests {
 
     #[test]
     fn schema_five_adds_local_shared_folder_without_changing_existing_options() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("profiles.sqlite3");
-        let old = Connection::open(&path)?;
-        old.execute_batch("CREATE TABLE profiles(id INTEGER PRIMARY KEY, uid TEXT UNIQUE, name TEXT, host TEXT, port INTEGER, username TEXT, domain TEXT);
+        for interrupted in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("profiles.sqlite3");
+            let old = Connection::open(&path)?;
+            old.execute_batch("CREATE TABLE profiles(id INTEGER PRIMARY KEY, uid TEXT UNIQUE, name TEXT, host TEXT, port INTEGER, username TEXT, domain TEXT);
             CREATE TABLE session_options(profile_uid TEXT PRIMARY KEY, keyboard_layout INTEGER NOT NULL, quality INTEGER NOT NULL, resolution INTEGER NOT NULL);
             INSERT INTO profiles(id,uid,name,host,port,username,domain) VALUES(1,'legacy','Legacy','host',3389,'','');
             INSERT INTO session_options(profile_uid,keyboard_layout,quality,resolution) VALUES('legacy',1049,4,0);
             PRAGMA user_version=5;")?;
-        drop(old);
-        let store = Store::open(&path)?;
-        let options = store.session_options("legacy")?;
-        assert_eq!(options.quality, 4);
-        assert!(options.shared_folder.is_empty());
-        assert!(!options.smartcards);
-        assert!(!options.printers);
-        assert!(options.audio_playback);
-        assert!(!options.microphone);
-        assert!(!options.legacy_rdp);
+            if interrupted {
+                old.execute_batch(
+                    "ALTER TABLE session_options ADD COLUMN shared_folder TEXT NOT NULL DEFAULT '';
+                UPDATE session_options SET shared_folder='/tmp/shared';",
+                )?;
+            }
+            drop(old);
+            drop(Store::open(&path)?);
+            let store = Store::open(&path)?;
+            let options = store.session_options("legacy")?;
+            assert_eq!(options.quality, 4);
+            assert_eq!(
+                options.shared_folder,
+                if interrupted { "/tmp/shared" } else { "" }
+            );
+            assert_eq!(store.secret_id("legacy")?, "legacy");
+            assert!(!options.smartcards);
+            assert!(!options.printers);
+            assert!(options.audio_playback);
+            assert!(!options.microphone);
+            assert!(!options.legacy_rdp);
+        }
         Ok(())
     }
 
@@ -963,6 +1044,12 @@ mod tests {
             gateway_port: 443,
             gateway_username: String::new(),
         };
+        let key = store.secret_id(&copy.uid)?;
+        store.save_with_options(&copy, &changed)?;
+        // Removing the gateway changes the destination. Explicitly enable
+        // sharing again under the new identity.
+        assert_ne!(store.secret_id(&copy.uid)?, key);
+        assert!(store.session_options(&copy.uid)?.shared_folder.is_empty());
         store.save_with_options(&copy, &changed)?;
         assert_eq!(store.session_options(&original.uid)?, options);
         drop(store);

@@ -75,6 +75,7 @@ struct RdpBridge {
     BOOL clipboard_mount_reserved;
     wClipboard* remote_clipboard;
     RdpClipboard files_callback;
+    RdpMountGuard guard_mount;
     UINT32 requested_format, offered_format;
     BOOL requested_files, offered_files, request_superseded;
     char* clipboard_text;
@@ -229,7 +230,8 @@ static void clipboard_trace(const char* message) {
     if (getenv("RDP_MANAGER_TRACE_CLIPBOARD"))
         fprintf(stderr, "[rdp-clipboard] %s\n", message);
 }
-void rdp_manager_clipboard_receive_files(RdpBridge* bridge, RdpClipboard callback) {
+void rdp_manager_clipboard_receive_files(RdpBridge* bridge, RdpClipboard callback, RdpMountGuard guard) {
+    bridge->guard_mount = guard;
     bridge->files_callback = callback;
 }
 static void clipboard_clear_files(RdpBridge* bridge);
@@ -793,6 +795,17 @@ static void channel_connected(void* context, const ChannelConnectedEventArgs* ev
                 bridge->remote_clipboard = ClipboardCreate();
             if (bridge->remote_clipboard && cliprdr_file_context_init(files, clip)) {
                 bridge->remote_files = files;
+#ifdef RDPM_CLIPRDR_MOUNT_PATH
+                /* Guard the mount even before the first remote file offer. */
+                if (!bridge->guard_mount(bridge->opaque, cliprdr_file_context_mount_path(files))) {
+                    BOOL detached = cliprdr_file_context_uninit(files, clip);
+                    (void)detached;
+                    cliprdr_file_context_free(files);
+                    bridge->remote_files = NULL;
+                    clip->custom = bridge;
+                    clip->ServerFileContentsResponse = NULL;
+                }
+#endif
             } else if (files) {
                 cliprdr_file_context_free(files);
                 clip->custom = bridge;

@@ -83,7 +83,11 @@ extern "C" {
         files: *const NativeClipboardFile,
         count: u32,
     ) -> c_int;
-    fn rdp_manager_clipboard_receive_files(native: *mut Native, callback: ClipboardCallback);
+    fn rdp_manager_clipboard_receive_files(
+        native: *mut Native,
+        callback: ClipboardCallback,
+        guard: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+    );
     fn rdp_manager_unix_peer(native: *mut Native) -> c_int;
     fn rdp_manager_connect(native: *mut Native) -> c_int;
     fn rdp_manager_poll(native: *mut Native) -> c_int;
@@ -234,12 +238,26 @@ impl Input {
 }
 pub const MAX_CLIPBOARD_TEXT: usize = 1024 * 1024;
 
+// One IME commit can contain thousands of characters. Keep it ordered
+// with physical keys, and expand only a small batch per network poll.
+enum PendingInput {
+    Event(Input),
+    Text(Vec<u16>),
+}
+fn unicode_pair(code: u16) -> [Input; 2] {
+    [0, 0x8000].map(|flags| Input {
+        kind: 1,
+        flags,
+        a: code,
+        b: 0,
+    })
+}
 pub struct Control {
     pub unix_peer: AtomicBool,
     stopped: AtomicBool,
     overflow: AtomicBool,
     native: Mutex<Option<usize>>,
-    tx: SyncSender<Input>,
+    tx: SyncSender<PendingInput>,
     motion: Mutex<Option<Input>>,
     frame: Mutex<Option<Frame>>,
     resize: Mutex<Option<(u16, u16, u16)>>,
@@ -277,7 +295,20 @@ impl Control {
     }
     #[cfg(test)]
     fn clipboard_progress(&self) -> ClipboardProgress {
-        self.try_clipboard_progress().unwrap_or_default()
+        // The UI retries on its next timer tick when the bridge is busy.
+        // Never interpret a missed sample as a zero-byte transfer.
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(progress) = self.try_clipboard_progress() {
+                return progress;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "clipboard progress lock remained busy"
+            );
+            eprintln!("clipboard progress busy, retrying sample");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     pub fn try_clipboard_progress(&self) -> Option<ClipboardProgress> {
@@ -322,6 +353,9 @@ impl Control {
         }
     }
     pub fn send(&self, input: Input) {
+        self.enqueue(PendingInput::Event(input));
+    }
+    fn enqueue(&self, input: PendingInput) {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
@@ -335,19 +369,9 @@ impl Control {
         }
     }
     pub fn send_text(&self, text: &str) {
-        for code in text.encode_utf16() {
-            self.send(Input {
-                kind: 1,
-                flags: 0,
-                a: code,
-                b: 0,
-            });
-            self.send(Input {
-                kind: 1,
-                flags: 0x8000,
-                a: code,
-                b: 0,
-            });
+        let mut units = text.encode_utf16().peekable();
+        while units.peek().is_some() && !self.stopped.load(Ordering::Acquire) {
+            self.enqueue(PendingInput::Text(units.by_ref().take(4096).collect()));
         }
     }
     pub fn chord(&self, codes: &[u16]) {
@@ -416,6 +440,22 @@ unsafe extern "C" fn clipboard_callback(opaque: *mut c_void, text: *const c_char
         }
     });
 }
+unsafe extern "C" fn guard_mount(opaque: *mut c_void, path: *const c_char) -> c_int {
+    std::panic::catch_unwind(|| {
+        if path.is_null() {
+            return None;
+        }
+        let callbacks = unsafe { &*(opaque as *const Callbacks) };
+        let path = unsafe { CStr::from_ptr(path) }.to_str().ok()?;
+        let mut guard = callbacks.mount.lock().ok()?;
+        *guard = Some(clipboard_files::MountGuard::watch_mount(path)?);
+        Some(1)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
 unsafe extern "C" fn clipboard_files_callback(opaque: *mut c_void, paths: *const c_char) {
     let _ = std::panic::catch_unwind(|| {
         let callbacks = unsafe { &*(opaque as *const Callbacks) };
@@ -900,7 +940,7 @@ fn playback_available() -> bool {
 fn run(
     config: &mut Config,
     control: &Control,
-    input: &Receiver<Input>,
+    input: &Receiver<PendingInput>,
     callbacks: &mut Callbacks,
     was_connected: &mut Option<std::time::Instant>,
     retryable: &mut bool,
@@ -1007,7 +1047,7 @@ fn run(
         }
     }
     let connected = unsafe {
-        rdp_manager_clipboard_receive_files(native, clipboard_files_callback);
+        rdp_manager_clipboard_receive_files(native, clipboard_files_callback, guard_mount);
         rdp_manager_connect(native)
     } != 0;
     *was_connected = connected.then(std::time::Instant::now);
@@ -1019,6 +1059,7 @@ fn run(
         let _ = callbacks.events.send(Event::Connected);
         let trace = std::env::var_os("RDP_MANAGER_TRACE_GRAPHICS").is_some();
         let mut last_trace = std::time::Instant::now() - Duration::from_secs(3);
+        let mut text = Vec::new().into_iter();
         'session: while !control.stopped.load(Ordering::Acquire) {
             unsafe {
                 rdp_manager_prepare_input(native);
@@ -1034,19 +1075,29 @@ fn run(
                 );
                 last_trace = std::time::Instant::now();
             }
-            for _ in 0..128 {
+            let deliver = |event: Input| unsafe {
+                rdp_manager_input(native, event.kind, event.flags, event.a, event.b) != 0
+            };
+            for _ in 0..64 {
+                if let Some(code) = text.next() {
+                    if !unicode_pair(code).into_iter().all(deliver) {
+                        break 'session;
+                    }
+                    continue;
+                }
                 match input.try_recv() {
-                    Ok(event) => {
-                        if unsafe {
-                            rdp_manager_input(native, event.kind, event.flags, event.a, event.b)
-                        } == 0
-                        {
+                    Ok(PendingInput::Text(chunk)) => text = chunk.into_iter(),
+                    Ok(PendingInput::Event(event)) => {
+                        if !deliver(event) {
                             break 'session;
                         }
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => break 'session,
                 }
+            }
+            if text.len() != 0 {
+                control.wake_input();
             }
             if let Some(event) = control
                 .motion
@@ -1185,20 +1236,33 @@ pub fn remote_point(
 pub(crate) mod tests {
     use super::*;
     #[test]
+    fn stalled_input_preserves_long_ime_and_key_release_order() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut control = Control::test_control();
+        Arc::get_mut(&mut control).unwrap().tx = tx;
+        let message = "Я🙂".repeat(3000);
+        control.send_text(&message);
+        control.send(Input::scan(42, false, false));
+        assert!(!control.stopped.load(Ordering::Acquire));
+        let mut units = Vec::new();
+        for _ in 0..3 {
+            let PendingInput::Text(chunk) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            units.extend(chunk);
+        }
+        assert_eq!(String::from_utf16(&units).unwrap(), message);
+        assert_eq!(unicode_pair(42).map(|event| event.flags), [0, 0x8000]);
+        let PendingInput::Event(event) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!((event.a, event.flags), (42, 0x8000));
+    }
+
+    #[test]
     fn presentation_backpressure_retains_latest_native_update() {
-        let (tx, _input) = mpsc::sync_channel(1);
+        let control = Control::test_control();
         let (events, _rx) = mpsc::channel();
-        let control = Arc::new(Control {
-            stopped: AtomicBool::new(false),
-            overflow: AtomicBool::new(false),
-            native: Mutex::new(None),
-            unix_peer: AtomicBool::new(false),
-            tx,
-            motion: Mutex::new(None),
-            frame: Mutex::new(None),
-            resize: Mutex::new(None),
-            clipboard: Mutex::new(None),
-        });
         let mut callbacks = Callbacks {
             certificate_prompted: AtomicBool::new(false),
             mount: Mutex::new(None),

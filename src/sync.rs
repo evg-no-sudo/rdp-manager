@@ -276,14 +276,13 @@ impl Store {
                 let options = item.options(self.session_options(uid).map_err(db_error)?);
                 self.write_profile(&p, &options, item.profile.folder.as_deref())
                     .map_err(db_error)?;
-            } else if tx
-                .execute("DELETE FROM profiles WHERE uid=?1", [uid])
-                .map_err(db_error)?
-                == 1
-            {
+            } else if ids.contains_key(uid) {
+                let key = self.secret_id(uid).map_err(db_error)?;
+                tx.execute("DELETE FROM profiles WHERE uid=?1", [uid])
+                    .map_err(db_error)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO pending_secret_cleanup(uid) VALUES(?1)",
-                    [uid],
+                    [key],
                 )
                 .map_err(db_error)?;
             }
@@ -671,10 +670,46 @@ mod tests {
     }
 
     #[test]
+    fn changed_destination_revokes_device_grants_and_secrets() {
+        for field in 0..7 {
+            let db = store();
+            let p = add(&db, "Example");
+            let key = db.secret_id(&p.uid).unwrap();
+            let mut doc = snapshot(&db);
+            commit(&db, plan(&db, &doc));
+            doc.revision += 1;
+            let item = doc.records.get_mut(&p.uid).unwrap().as_mut().unwrap();
+            match field {
+                0 => item.profile.host = "new.example".into(),
+                1 => item.profile.port += 1,
+                2 => item.profile.username = "new".into(),
+                3 => item.profile.domain = "new".into(),
+                4 => item.gateway_host = "new.example".into(),
+                5 => item.gateway_port += 1,
+                _ => item.gateway_username = "new".into(),
+            }
+            let change = plan(&db, &doc);
+            assert!(change.needs_review());
+            commit(&db, change);
+            let opts = db.session_options(&p.uid).unwrap();
+            assert!(
+                !opts.microphone
+                    && !opts.printers
+                    && !opts.smartcards
+                    && !opts.legacy_rdp
+                    && opts.shared_folder.is_empty()
+            );
+            assert_ne!(key, db.secret_id(&p.uid).unwrap());
+            assert_eq!(db.pending_secret_cleanup().unwrap(), vec![key]);
+        }
+    }
+
+    #[test]
     fn synced_deletion_queues_local_secrets_only_after_commit() {
         let a = store();
         let b = store();
         let local = add(&a, "Server");
+        let key = a.secret_id(&local.uid).unwrap();
         let remote = add(&b, "Server");
         let mut doc = snapshot(&b);
         commit(&a, plan(&a, &doc));
@@ -687,8 +722,8 @@ mod tests {
         assert!(a.pending_secret_cleanup().unwrap().is_empty());
         a.0.execute_batch("DROP TRIGGER fail").unwrap();
         commit(&a, p);
-        assert_eq!(a.pending_secret_cleanup().unwrap(), vec![local.uid.clone()]);
-        a.finish_secret_cleanup(&local.uid).unwrap();
+        assert_eq!(a.pending_secret_cleanup().unwrap(), vec![key.clone()]);
+        a.finish_secret_cleanup(&key).unwrap();
         assert!(a.pending_secret_cleanup().unwrap().is_empty());
     }
 
@@ -975,18 +1010,17 @@ mod tests {
             .unwrap()
             .gateway_host = "changed.example".into();
         assert!(plan(doc.clone()).needs_review());
+        let old_key = db.secret_id(&q.uid).unwrap();
         doc.records.insert(q.uid.clone(), None);
         let deleted = plan(doc.clone()).resolve(&BTreeMap::new()).unwrap();
         db.apply_sync(&db.sync_local("qa").unwrap(), &deleted)
             .unwrap();
         let mut restored = q;
         restored.id = None;
-        assert_eq!(
-            db.pending_secret_cleanup().unwrap(),
-            vec![restored.uid.clone()]
-        );
+        assert_eq!(db.pending_secret_cleanup().unwrap(), vec![old_key.clone()]);
         db.save(&restored).unwrap();
-        assert!(db.pending_secret_cleanup().unwrap().is_empty());
+        assert_ne!(db.secret_id(&restored.uid).unwrap(), old_key);
+        assert_eq!(db.pending_secret_cleanup().unwrap(), vec![old_key]);
         assert_eq!(plan(deleted).changes()[0].direction, Direction::Conflict);
     }
 

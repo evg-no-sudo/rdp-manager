@@ -4,7 +4,10 @@ use crate::{
     ui::State,
 };
 use adw::prelude::*;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use zeroize::Zeroizing;
 
 fn update_folder_arrow(toggle: &gtk::Button, collapsed: bool) {
@@ -409,7 +412,9 @@ fn edit_draft(
         gtk::CheckButton::with_label(tr!("Удалить сохранённый пароль", "Remove saved password"));
     clear_password.set_visible(false);
     if profile.id.is_some() {
-        let uid = profile.uid.clone();
+        let Ok(uid) = state.store.secret_id(&profile.uid) else {
+            return;
+        };
         let weak = password.downgrade();
         let clear = clear_password.downgrade();
         gtk::glib::MainContext::default().spawn_local(async move {
@@ -771,6 +776,7 @@ fn edit_draft(
     let save_error = error.clone();
     let save_form = layout.downgrade();
     let save_id = current_id.clone();
+    let saved_key = Rc::new(RefCell::new(state.store.secret_id(&uid).ok()));
     let clone_password = password.downgrade();
     let clear_for_menu = clear_password.clone();
     let weak_for_menu = password.downgrade();
@@ -789,6 +795,11 @@ fn edit_draft(
         };
         if clear_password.is_active() && !password.text().is_empty() {
             show_error(&save_error, tr!("Выберите одно действие: ввести новый пароль или удалить сохранённый.", "Enter a new password or remove the saved one."));
+            save_error.set_visible(true);
+            return;
+        }
+        if save_id.get().is_some() && save_state.store.secret_id(&uid).ok() != *saved_key.borrow() {
+            show_error(&save_error, tr!("Профиль изменён. Откройте настройки заново.", "The profile changed. Reopen its settings."));
             save_error.set_visible(true);
             return;
         }
@@ -839,6 +850,28 @@ fn edit_draft(
                 return;
             }
         };
+        let key = match save_state.store.secret_id(&uid) {
+            Ok(key) => key,
+            Err(error) => { show_error(&save_error,&error.to_string()); save_error.set_visible(true); return; }
+        };
+        if saved_key.borrow().as_ref().is_some_and(|old| old != &key) {
+            shared_folder.set_text("");
+            for switch in [&smartcards,&printers,&microphone,&legacy_rdp] { switch.set_active(false); }
+            let alert = adw::AlertDialog::builder()
+                .heading(tr!("Изменены параметры входа", "Connection identity changed"))
+                .body(tr!("Прежние пароли больше не используются. Доступ к устройствам и общей папке, а также режим совместимости можно снова включить в профиле.", "Previous passwords are no longer used. You can re-enable devices, shared folder access and compatibility mode in the profile."))
+                .build();
+            alert.add_response("ok","OK");
+            if let Some(window) = dialog.root().and_downcast::<gtk::Window>() { alert.present(Some(&window)); }
+            let old = saved_key.borrow().clone().unwrap();
+            let state = save_state.clone();
+            gtk::glib::MainContext::default().spawn_local(async move {
+                if secrets::clear(&old).await.is_ok() && secrets::clear_gateway(&old).await.is_ok() {
+                    let _ = state.store.finish_secret_cleanup(&old);
+                }
+            });
+        }
+        *saved_key.borrow_mut() = Some(key.clone());
         save_id.set(Some(id));
         refresh(&save_state);
         let value = Zeroizing::new(password.text().to_string());
@@ -854,7 +887,7 @@ fn edit_draft(
         let error = save_error.clone();
         let password = password.clone();
         let gateway_password = gateway_password.clone();
-        let uid = uid.clone();
+        let uid = key;
         gtk::glib::MainContext::default().spawn_local(async move {
             let result = async {
                 if let Some(identity) = save_gateway {
@@ -916,6 +949,7 @@ fn edit_draft(
         });
         let weak_parent = dialog.downgrade();
         let menu = popover.downgrade();
+        let state = state.clone();
         delete.connect_clicked(move |_| {
             if let Some(parent) = weak_parent.upgrade() {
                 if let Some(menu) = menu.upgrade() {
@@ -934,6 +968,9 @@ fn edit_draft(
     layout.append(&footer);
     dialog.set_child(Some(&layout));
     if let Some(source_uid) = clone_source {
+        let Ok(source_uid) = state.store.secret_id(&source_uid) else {
+            return;
+        };
         layout.set_sensitive(false);
         let weak_layout = layout.downgrade();
         let weak_dialog = dialog.downgrade();
@@ -1042,8 +1079,12 @@ async fn delete_profile(state: &Rc<State>, uid: &str) -> crate::store::Result<()
         "В другом окне выполняется операция с этим профилем.",
         "This profile is being updated in another window."
     ))?;
-    secrets::clear(uid).await?;
-    secrets::clear_gateway(uid).await?;
+    let key = state.store.secret_id(uid)?;
+    secrets::clear(&key).await?;
+    secrets::clear_gateway(&key).await?;
+    if state.store.secret_id(uid)? != key {
+        return Err(tr!("Профиль изменён.", "Profile changed.").into());
+    }
     state.store.delete(uid)
 }
 

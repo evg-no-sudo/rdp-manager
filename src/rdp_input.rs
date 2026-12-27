@@ -230,7 +230,15 @@ pub fn attach(
     let last = Rc::new(Cell::new((0u16, 0u16)));
     let inside = Rc::new(Cell::new(false));
     let im = gtk::IMMulticontext::new();
-    im.set_client_widget(Some(picture));
+    // The IM context can retain its client. Detach when the widget leaves
+    // the window and restore on transfer to another window.
+    if picture.root().is_some() {
+        im.set_client_widget(Some(picture));
+    }
+    let client = im.clone();
+    picture.connect_root_notify(move |picture| {
+        client.set_client_widget(picture.root().map(|_| picture));
+    });
     im.set_use_preedit(false);
     let sender = control.clone();
     let commit_mode = text_mode.clone();

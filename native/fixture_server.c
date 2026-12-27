@@ -151,6 +151,7 @@ int main(int argc,char** argv){
     if(bind(listener,(struct sockaddr*)&address,sizeof(address))<0||listen(listener,8)<0)return 5;
     FILE* ready=fopen(argv[5],"w");if(!ready)return 6;fputs("ready",ready);fclose(ready);
     const BOOL clipboard_test = getenv("RDP_MANAGER_TEST_CLIPBOARD") != NULL;
+    const char* drop = getenv("RDP_MANAGER_TEST_DROP");
     const char* logoff = getenv("RDP_MANAGER_TEST_LOGOFF");
     const BOOL stress_test = getenv("RDP_MANAGER_TEST_STRESS") != NULL;
     for(int attempt=0;stress_test || attempt<(clipboard_test?1:12);){
@@ -225,6 +226,10 @@ int main(int argc,char** argv){
                 }
                 if(gfx_event&&WaitForSingleObject(gfx_event,0)==WAIT_OBJECT_0&&rdpgfx_server_handle_messages(fixture.gfx))break;
                 if(fixture.gfx_ready&&!fixture.painted){fixture.painted=TRUE;if(!gfx_paint(&fixture))break;}
+            }
+            if (fixture.activated && drop && access(drop, F_OK) == 0) {
+                shutdown(fd, SHUT_RDWR);
+                break;
             }
             if (fixture.activated && logoff && access(logoff, F_OK) == 0) {
                 freerdp_set_error_info(peer->context->rdp, ERRINFO_LOGOFF_BY_USER);
